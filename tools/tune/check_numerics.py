@@ -19,7 +19,7 @@ def run_dump(nabla_tune: Path, epd: Path, threads: int, out: Path) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         str(nabla_tune),
-        "--check-numerics",
+        "check-numerics",
         "--epd",
         str(epd),
         "--dump-path",

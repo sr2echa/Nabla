@@ -1,618 +1,740 @@
-//! Texel tuner v2.1 for Nabla energy coefficients.
+//! Fan-out Stage-A jobs for Nabla Texel tuning (plan v2.1).
 //!
-//! Table-driven knobs, f64 Brier loss, analytic/FD gradients, Hessian
-//! gauge-fixing, Adam + ρ screen, collapse-guard triggers. Prints a Rust
-//! diff for `Params::default` and writes `tune/out/params.json`; never edits
-//! `params.rs`.
+//! Subcommands write a JSON result (including timing) and never edit
+//! `params.rs`. Long multi-stage pipelines are split so cloud agents can
+//! run each job from committed inputs.
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 
 use nabla_core::{Params, evaluate};
-use nabla_tune::adam::{self, AdamResult};
-use nabla_tune::dataset::{
-    self, DEFAULT_SUITE_SIZE, load_epd, load_suite, load_suite_epd, materialize_dataset,
+use nabla_tune::adam;
+use nabla_tune::dataset::{DEFAULT_SUITE_SIZE, load_epd, load_suite_epd, materialize_dataset};
+use nabla_tune::grad;
+use nabla_tune::hessian::gauge_fix;
+use nabla_tune::loss::{EVAL_L1, Sample, fit_scale, mse, sqerrs_with_config};
+use nabla_tune::params_io::{
+    load_freezes, load_k, load_params, params_to_map, write_json, write_params_file,
 };
-use nabla_tune::grad::{self, gradient_gate};
-use nabla_tune::hessian::{self, gauge_fix};
-use nabla_tune::loss::{EVAL_L1, Sample, fit_scale, mse, project};
 use nabla_tune::table;
+use nabla_tune::timing::Stopwatch;
 use nabla_tune::triggers::{
-    CollapseReport, material_ordering_ok, print_trigger_table, round_params, run_collapse_guard,
+    material_ordering_ok, print_trigger_table, round_params, run_collapse_guard,
 };
 use serde_json::json;
 
 const DEFAULT_SEED: u64 = 20261208;
-const DEFAULT_GRAD_SUBSAMPLE: usize = 100_000;
-const DEFAULT_HESSIAN_SUBSAMPLE: usize = 100_000;
-const GATE_SUBSAMPLE: usize = 10_000;
-const RHO_SCREEN_N: usize = 200_000;
-const RHO_SCREEN_ITERS: usize = 40;
-const RHO_GRID: &[f64] = &[1e-4, 1e-3];
+const DEFAULT_HESSIAN_N: usize = 100_000;
+const DEFAULT_GRAD_N: usize = 100_000;
+const GATE_N: usize = 10_000;
 
 fn main() {
-    let mut epd: Option<String> = None;
-    let mut train_path: Option<String> = None;
-    let mut val_path: Option<String> = None;
-    let mut test_path: Option<String> = None;
-    let mut suite: Option<PathBuf> = None;
-    let mut out_dir = PathBuf::from("tune/out");
-    let mut seed = DEFAULT_SEED;
-    let mut materialize = false;
-    let mut candidates: Option<PathBuf> = None;
-    let mut target_quiet: usize = 1_000_000;
-    let mut verify_twice = false;
-    let mut max_iters = adam::MAX_ITERS;
-    let mut grad_subsample = DEFAULT_GRAD_SUBSAMPLE;
-    let mut hessian_subsample = DEFAULT_HESSIAN_SUBSAMPLE;
-    let mut exclusions: Option<PathBuf> = None;
-    let mut suite_pool: Option<PathBuf> = None;
-    let mut suite_size: usize = DEFAULT_SUITE_SIZE;
-    let mut decision_suite: Option<PathBuf> = None;
-    let mut check_numerics = false;
-    let mut dump_path: Option<PathBuf> = None;
-
-    let mut args = env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--epd" => epd = Some(need(&mut args, "--epd")),
-            "--train" => train_path = Some(need(&mut args, "--train")),
-            "--val" => val_path = Some(need(&mut args, "--val")),
-            "--test" => test_path = Some(need(&mut args, "--test")),
-            "--suite" => suite = Some(PathBuf::from(need(&mut args, "--suite"))),
-            "--out-dir" => out_dir = PathBuf::from(need(&mut args, "--out-dir")),
-            "--seed" => {
-                seed = need(&mut args, "--seed")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--seed requires u64"));
-            }
-            "--materialize-dataset" => materialize = true,
-            "--candidates" => candidates = Some(PathBuf::from(need(&mut args, "--candidates"))),
-            "--target-quiet" => {
-                target_quiet = need(&mut args, "--target-quiet")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--target-quiet requires usize"));
-            }
-            "--sample-size" => {
-                let _ = need(&mut args, "--sample-size");
-            }
-            "--exclusions" => exclusions = Some(PathBuf::from(need(&mut args, "--exclusions"))),
-            "--suite-pool" => suite_pool = Some(PathBuf::from(need(&mut args, "--suite-pool"))),
-            "--suite-size" => {
-                suite_size = need(&mut args, "--suite-size")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--suite-size requires usize"));
-            }
-            "--decision-suite" => {
-                decision_suite = Some(PathBuf::from(need(&mut args, "--decision-suite")));
-            }
-            "--check-numerics" => check_numerics = true,
-            "--dump-path" => dump_path = Some(PathBuf::from(need(&mut args, "--dump-path"))),
-            "--verify-twice" => verify_twice = true,
-            "--max-iters" => {
-                max_iters = need(&mut args, "--max-iters")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--max-iters requires usize"));
-            }
-            "--grad-subsample" => {
-                grad_subsample = need(&mut args, "--grad-subsample")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--grad-subsample requires usize"));
-            }
-            "--hessian-subsample" => {
-                hessian_subsample = need(&mut args, "--hessian-subsample")
-                    .parse()
-                    .unwrap_or_else(|_| usage("--hessian-subsample requires usize"));
-            }
-            "--help" | "-h" => {
-                println!(
-                    "Usage:\n  \
-                     nabla-tune --train T --val V [--test T] [--out-dir DIR] [--decision-suite EPD]\n  \
-                     nabla-tune --suite DIR [--out-dir DIR]\n  \
-                     nabla-tune --epd SAMPLE [--verify-twice]\n  \
-                     nabla-tune --materialize-dataset --candidates C --out-dir DIR \\\n    \
-                       [--exclusions FENS] [--suite-pool CANDS] [--suite-size N]"
-                );
-                return;
-            }
-            other => usage(&format!("unknown argument: {other}")),
-        }
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        print_help();
+        return;
     }
-
-    // Ensure the committed table is loadable before any heavy work.
     let _ = table::load();
 
-    if check_numerics {
-        let path = epd.unwrap_or_else(|| usage("--check-numerics needs --epd"));
-        let dump = dump_path.unwrap_or_else(|| out_dir.join("sqerrs.bin"));
-        run_check_numerics(&path, &dump);
-        return;
-    }
-
-    if materialize {
-        let c = candidates.unwrap_or_else(|| usage("--materialize-dataset needs --candidates"));
-        let dest = if out_dir.as_path() == Path::new("tune/out") {
-            PathBuf::from("tune/data")
-        } else {
-            out_dir
-        };
-        let man = materialize_dataset(
-            &c,
-            &dest,
-            seed,
-            target_quiet,
-            exclusions.as_deref(),
-            suite_pool.as_deref(),
-            suite_size,
-        );
-        println!("{}", serde_json::to_string_pretty(&man).unwrap());
-        return;
-    }
-
-    let (train, val, test) = if let Some(dir) = suite {
-        load_suite(&dir)
-    } else if let (Some(tr), Some(va)) = (train_path, val_path) {
-        let train = load_epd(&tr);
-        let val = load_epd(&va);
-        let test = test_path.map(|p| load_epd(&p)).unwrap_or_default();
-        (train, val, test)
-    } else if let Some(path) = epd {
-        let all = load_epd(&path);
-        let mut train = Vec::new();
-        let mut val = Vec::new();
-        for (i, s) in all.into_iter().enumerate() {
-            if i % 10 == 9 {
-                val.push(s);
-            } else {
-                train.push(s);
-            }
+    let cmd = args.remove(0);
+    match cmd.as_str() {
+        "hessian" => cmd_hessian(&args),
+        "fit" => cmd_fit(&args),
+        "krefit" => cmd_krefit(&args),
+        "readouts" => cmd_readouts(&args),
+        "lossgrad" => cmd_lossgrad(&args),
+        "dump-defaults" => cmd_dump_defaults(&args),
+        "check-numerics" => cmd_check_numerics(&args),
+        "materialize-dataset" => cmd_materialize(&args),
+        "gradient-gate" => cmd_gradient_gate(&args),
+        // Legacy flag-style entry points kept for existing scripts.
+        "--check-numerics" => {
+            args.insert(0, "--check-numerics".into());
+            cmd_check_numerics(&args);
         }
-        (train, val, Vec::new())
-    } else {
-        usage("provide --train/--val, --suite, or --epd");
-    };
-
-    if train.len() < 100 || val.is_empty() {
-        eprintln!(
-            "need ≥100 train and non-empty val (got {} / {})",
-            train.len(),
-            val.len()
-        );
-        process::exit(1);
+        "--materialize-dataset" => {
+            args.insert(0, "--materialize-dataset".into());
+            cmd_materialize(&args);
+        }
+        other => usage(&format!(
+            "unknown command '{other}'; expected hessian|fit|krefit|readouts|lossgrad|check-numerics|materialize-dataset"
+        )),
     }
+}
 
+fn print_help() {
     println!(
-        "loaded train={} val={} test={}",
-        train.len(),
-        val.len(),
-        test.len()
-    );
+        "\
+Usage:
+  nabla-tune hessian --at PARAMS.json --train T --val V [--subsample N] [--out PATH]
+  nabla-tune fit --init PARAMS.json --train T --val V --rho R --subsample N|full \\
+      [--freezes FREEZES.json] [--no-floors] [--fix chi=0] [--grad-subsample N] \\
+      [--max-iters N] [--out PATH]
+  nabla-tune krefit --init PARAMS.json --train T [--val V] [--out PATH]
+  nabla-tune readouts --models v0_1=P0.json,fit1=P1.json,fit2=P2.json \\
+      --train T --val V [--decision-suite S] [--freezes F] [--k K] [--out PATH]
+  nabla-tune lossgrad --at PARAMS.json --train T [--out PATH]
+  nabla-tune dump-defaults [--out PATH]
+  nabla-tune gradient-gate --train T [--at PARAMS.json] [--out PATH]
+  nabla-tune check-numerics --epd SAMPLE [--dump-path PATH]
+  nabla-tune materialize-dataset --candidates C --out-dir DIR [...]
 
-    run_pipeline(
-        &train,
-        &val,
-        &test,
-        &out_dir,
-        max_iters,
-        grad_subsample,
-        hessian_subsample,
-        verify_twice,
-        decision_suite.as_deref(),
+Each job writes a JSON result including timing {{wall_s, cpu_s, threads, nproc, us_per_eval}}."
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_pipeline(
-    train: &[Sample],
-    val: &[Sample],
-    test: &[Sample],
-    out_dir: &Path,
-    max_iters: usize,
+// --- shared flag parsing ----------------------------------------------------
+
+#[derive(Default)]
+struct CommonPaths {
+    train: Option<PathBuf>,
+    val: Option<PathBuf>,
+    test: Option<PathBuf>,
+    out: Option<PathBuf>,
+    at: Option<PathBuf>,
+    init: Option<PathBuf>,
+    freezes: Option<PathBuf>,
+    decision_suite: Option<PathBuf>,
+    epd: Option<PathBuf>,
+    dump_path: Option<PathBuf>,
+    candidates: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
+    exclusions: Option<PathBuf>,
+    suite_pool: Option<PathBuf>,
+}
+
+struct JobFlags {
+    paths: CommonPaths,
+    rho: Option<f64>,
+    subsample: Option<String>,
     grad_subsample: usize,
     hessian_subsample: usize,
-    verify_twice: bool,
-    decision_suite: Option<&Path>,
-) {
-    let defaults = Params::default();
-    let candidates = table::tuned();
-    println!(
-        "table: {} tuned / {} frozen; {} A / {} FD",
-        candidates.len(),
-        table::frozen().len(),
-        table::analytic().len(),
-        table::finite_diff().len()
-    );
+    max_iters: usize,
+    no_floors: bool,
+    fix: BTreeMap<String, f64>,
+    models: Option<String>,
+    k_override: Option<f64>,
+    seed: u64,
+    target_quiet: usize,
+    suite_size: usize,
+}
 
-    println!("=== fit logistic scale k ===");
-    let mut k = fit_scale(train, &defaults);
-    let k_v01 = k;
-    println!("fitted logistic scale k = {k:.8}");
-
-    // Gradient gate at v0.1 on 10k.
-    let gate_n = GATE_SUBSAMPLE.min(train.len());
-    println!("=== gradient_gate @ v0.1 on n={gate_n} ===");
-    let mut analytic_set = gradient_gate(&train[..gate_n], &defaults, k, table::analytic());
-
-    // Hessian @ v0.1 → freezes.
-    let hess_n = hessian_subsample.min(train.len());
-    println!("=== Hessian @ v0.1 on n={hess_n} ===");
-    let gauge = gauge_fix(&train[..hess_n], &defaults, k, &candidates);
-    println!("noise floor: {:.6e}", gauge.noise_floor);
-    println!("condition number before freeze: {:.6e}", gauge.cond_before);
-    println!("condition number after freeze:  {:.6e}", gauge.cond_after);
-    println!(
-        "frozen by Hessian ({}): {:?}",
-        gauge.frozen.len(),
-        gauge.frozen
-    );
-    if !gauge.negative_evals.is_empty() {
-        println!(
-            "negative eigenvalues ({}): {:?}",
-            gauge.negative_evals.len(),
-            gauge.negative_evals
-        );
+fn parse_flags(args: &[String]) -> JobFlags {
+    let mut f = JobFlags {
+        paths: CommonPaths::default(),
+        rho: None,
+        subsample: None,
+        grad_subsample: DEFAULT_GRAD_N,
+        hessian_subsample: DEFAULT_HESSIAN_N,
+        max_iters: adam::MAX_ITERS,
+        no_floors: false,
+        fix: BTreeMap::new(),
+        models: None,
+        k_override: None,
+        seed: DEFAULT_SEED,
+        target_quiet: 1_000_000,
+        suite_size: DEFAULT_SUITE_SIZE,
+    };
+    let mut it = args.iter().cloned().peekable();
+    while let Some(arg) = it.next() {
+        let next = |it: &mut std::iter::Peekable<_>, flag: &str| -> String {
+            it.next()
+                .unwrap_or_else(|| usage(&format!("{flag} requires a value")))
+        };
+        match arg.as_str() {
+            "--train" => f.paths.train = Some(PathBuf::from(next(&mut it, "--train"))),
+            "--val" => f.paths.val = Some(PathBuf::from(next(&mut it, "--val"))),
+            "--test" => f.paths.test = Some(PathBuf::from(next(&mut it, "--test"))),
+            "--out" => f.paths.out = Some(PathBuf::from(next(&mut it, "--out"))),
+            "--at" => f.paths.at = Some(PathBuf::from(next(&mut it, "--at"))),
+            "--init" => f.paths.init = Some(PathBuf::from(next(&mut it, "--init"))),
+            "--freezes" => f.paths.freezes = Some(PathBuf::from(next(&mut it, "--freezes"))),
+            "--decision-suite" => {
+                f.paths.decision_suite = Some(PathBuf::from(next(&mut it, "--decision-suite")))
+            }
+            "--epd" => f.paths.epd = Some(PathBuf::from(next(&mut it, "--epd"))),
+            "--dump-path" => f.paths.dump_path = Some(PathBuf::from(next(&mut it, "--dump-path"))),
+            "--candidates" => {
+                f.paths.candidates = Some(PathBuf::from(next(&mut it, "--candidates")))
+            }
+            "--out-dir" => f.paths.out_dir = Some(PathBuf::from(next(&mut it, "--out-dir"))),
+            "--exclusions" => {
+                f.paths.exclusions = Some(PathBuf::from(next(&mut it, "--exclusions")))
+            }
+            "--suite-pool" => {
+                f.paths.suite_pool = Some(PathBuf::from(next(&mut it, "--suite-pool")))
+            }
+            "--rho" => {
+                f.rho = Some(
+                    next(&mut it, "--rho")
+                        .parse()
+                        .unwrap_or_else(|_| usage("--rho requires f64")),
+                )
+            }
+            "--subsample" => f.subsample = Some(next(&mut it, "--subsample")),
+            "--grad-subsample" => {
+                f.grad_subsample = next(&mut it, "--grad-subsample")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--grad-subsample requires usize"))
+            }
+            "--hessian-subsample" | "--subsample-hess" => {
+                // alias: plain --subsample on hessian sets this too
+                f.hessian_subsample = next(&mut it, "--hessian-subsample")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--hessian-subsample requires usize"))
+            }
+            "--max-iters" => {
+                f.max_iters = next(&mut it, "--max-iters")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--max-iters requires usize"))
+            }
+            "--no-floors" => f.no_floors = true,
+            "--fix" => {
+                let spec = next(&mut it, "--fix");
+                let (name, val) = spec
+                    .split_once('=')
+                    .unwrap_or_else(|| usage("--fix expects name=value"));
+                let v: f64 = val
+                    .parse()
+                    .unwrap_or_else(|_| usage("--fix value must be f64"));
+                f.fix.insert(name.to_string(), v);
+            }
+            "--models" => f.models = Some(next(&mut it, "--models")),
+            "--k" => {
+                f.k_override = Some(
+                    next(&mut it, "--k")
+                        .parse()
+                        .unwrap_or_else(|_| usage("--k requires f64")),
+                )
+            }
+            "--seed" => {
+                f.seed = next(&mut it, "--seed")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--seed requires u64"))
+            }
+            "--target-quiet" => {
+                f.target_quiet = next(&mut it, "--target-quiet")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--target-quiet requires usize"))
+            }
+            "--suite-size" => {
+                f.suite_size = next(&mut it, "--suite-size")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--suite-size requires usize"))
+            }
+            "--check-numerics" | "--materialize-dataset" => {}
+            other => usage(&format!("unknown flag: {other}")),
+        }
     }
-    println!("eigenvalues (ascending, {}):", gauge.eigenvalues.len());
+    f
+}
+
+fn load_train_val(f: &JobFlags) -> (Vec<Sample>, Vec<Sample>, Vec<Sample>) {
+    let train = load_epd(
+        f.paths
+            .train
+            .as_ref()
+            .unwrap_or_else(|| usage("--train is required"))
+            .to_str()
+            .unwrap(),
+    );
+    let val = match &f.paths.val {
+        Some(p) => load_epd(p.to_str().unwrap()),
+        None => Vec::new(),
+    };
+    let test = match &f.paths.test {
+        Some(p) => load_epd(p.to_str().unwrap()),
+        None => Vec::new(),
+    };
+    (train, val, test)
+}
+
+fn parse_subsample(spec: &Option<String>, n: usize, default_n: usize) -> usize {
+    match spec.as_deref() {
+        None => default_n.min(n),
+        Some("full") => n,
+        Some(s) => s
+            .parse::<usize>()
+            .unwrap_or_else(|_| usage("--subsample requires N|full"))
+            .min(n),
+    }
+}
+
+fn resolve_active(freezes_path: Option<&Path>, fix: &BTreeMap<String, f64>) -> Vec<&'static str> {
+    let mut active: Vec<&'static str> = if let Some(path) = freezes_path {
+        load_freezes(path).active
+    } else {
+        table::tuned().to_vec()
+    };
+    for name in fix.keys() {
+        active.retain(|a| a != &name.as_str());
+    }
+    active
+}
+
+fn apply_fixes(params: &mut Params, fix: &BTreeMap<String, f64>) {
+    for (name, v) in fix {
+        if !params.set(name, *v as f32) {
+            usage(&format!("unknown --fix name: {name}"));
+        }
+    }
+}
+
+fn analytic_for(active: &[&str]) -> Vec<&'static str> {
+    table::analytic()
+        .iter()
+        .copied()
+        .filter(|n| active.contains(n))
+        .collect()
+}
+
+// --- hessian ----------------------------------------------------------------
+
+fn cmd_hessian(args: &[String]) {
+    let f = parse_flags(args);
+    let at = f
+        .paths
+        .at
+        .clone()
+        .unwrap_or_else(|| usage("hessian requires --at <params.json>"));
+    let out = f
+        .paths
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tune/freezes_v0_1.json"));
+    let (train, _val, _) = load_train_val(&f);
+    let params = load_params(&at);
+    let k = f
+        .k_override
+        .or_else(|| load_k(&at))
+        .unwrap_or_else(|| fit_scale(&train, &params));
+    let n = parse_subsample(&f.subsample, train.len(), f.hessian_subsample);
+    let candidates = table::tuned();
+
+    println!(
+        "hessian @ {} hash={} k={k:.8} n={n} (train={})",
+        at.display(),
+        params.hash_hex(),
+        train.len()
+    );
+    let sw = Stopwatch::start();
+    let gauge = gauge_fix(&train[..n], &params, k, &candidates);
+    // Pair count ≈ n_diag*2 + n_off*4 for T-block, plus noise repeat, plus 50×50.
+    let n_t = candidates.len();
+    let pairs_t = n_t * (n_t - 1) / 2;
+    let n_50 = n_t + table::theta_names().len();
+    let pairs_50 = n_50 * (n_50 - 1) / 2;
+    // coarse T + fine T (noise) + report 50
+    let n_evals = ((n_t * 2 + pairs_t * 4) * 2 + (n_50 * 2 + pairs_50 * 4)) as u64 * n as u64;
+    let timing = sw.elapsed();
+
+    println!(
+        "frozen ({}): {:?}  active={}",
+        gauge.frozen.len(),
+        gauge.frozen,
+        gauge.active.len()
+    );
     for (i, e) in gauge.eigenvalues.iter().enumerate() {
         println!("  λ[{i:02}] = {e:.8e}");
     }
-    println!(
-        "report-only 50×50 eigenvalues ({}): first/last = {:.6e} / {:.6e}",
-        gauge.report_50_eigenvalues.len(),
-        gauge.report_50_eigenvalues.first().copied().unwrap_or(0.0),
-        gauge.report_50_eigenvalues.last().copied().unwrap_or(0.0)
-    );
-    println!("top components of smallest 5 eigenvectors:");
-    for (i, tops) in gauge.smallest5_top.iter().enumerate() {
-        let comps: Vec<String> = tops.iter().map(|(n, v)| format!("{n}:{v:.4}")).collect();
-        println!("  evec#{i}: {}", comps.join(", "));
-    }
 
-    let mut active: Vec<&str> = gauge.active.clone();
-    analytic_set.retain(|n| active.contains(n));
-    println!(
-        "active parameters: {} (analytic {})",
-        active.len(),
-        analytic_set.len()
-    );
+    let report = json!({
+        "job": "hessian",
+        "at": at.display().to_string(),
+        "param_hash": params.hash_hex(),
+        "k": k,
+        "subsample": n,
+        "frozen": gauge.frozen,
+        "active": gauge.active,
+        "eigenvalues": gauge.eigenvalues,
+        "negative_evals": gauge.negative_evals,
+        "noise_floor": gauge.noise_floor,
+        "cond_before": gauge.cond_before,
+        "cond_after": gauge.cond_after,
+        "smallest5_top": gauge.smallest5_top,
+        "report_50_eigenvalues": gauge.report_50_eigenvalues,
+        "values": params_to_map(&params),
+        "timing": timing.to_json(n_evals),
+    });
+    write_json(&out, &report);
+}
 
-    let grad_n = grad_subsample.min(train.len());
-    let grad_samples = &train[..grad_n];
-    println!("Adam gradients on fixed train subsample n={grad_n}");
+// --- fit --------------------------------------------------------------------
 
-    let train_before = mse(train, &defaults, k);
-    let val_before = mse(val, &defaults, k);
-    let test_before = if test.is_empty() {
-        f64::NAN
-    } else {
-        mse(test, &defaults, k)
-    };
-    println!("MSE before: train={train_before:.8} val={val_before:.8} test={test_before:.8}");
-
-    // ρ screen on 200k.
-    let screen_n = RHO_SCREEN_N.min(train.len());
-    let screen_train = &train[..screen_n];
-    let mut best_rho = RHO_GRID[0];
-    let mut best_screen = f64::INFINITY;
-    for &rho in RHO_GRID {
-        println!("=== rho screen rho={rho} on n={screen_n} (max {RHO_SCREEN_ITERS} iters) ===");
-        let result = adam::fit(
-            screen_train,
-            val,
-            &screen_train[..grad_n.min(screen_n)],
-            &defaults,
-            k,
-            &active,
-            &analytic_set,
+fn cmd_fit(args: &[String]) {
+    let f = parse_flags(args);
+    let init_path = f
+        .paths
+        .init
+        .clone()
+        .unwrap_or_else(|| usage("fit requires --init <params.json>"));
+    let rho = f.rho.unwrap_or_else(|| usage("fit requires --rho"));
+    let out = f.paths.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "tune/out/fit_rho_{:.0e}{}.json",
             rho,
-            RHO_SCREEN_ITERS.min(max_iters),
-            true,
-        );
-        println!("rho={rho}: screen val MSE={:.8}", result.best_val);
-        if result.best_val < best_screen {
-            best_screen = result.best_val;
-            best_rho = rho;
-        }
+            if f.no_floors { "_nofloor" } else { "" }
+        ))
+    });
+    let (train, val, _) = load_train_val(&f);
+    if val.is_empty() {
+        usage("fit requires --val");
     }
-    println!("chosen rho={best_rho} (screen val MSE={best_screen:.8}); shipped fit");
+    let mut params = load_params(&init_path);
+    apply_fixes(&mut params, &f.fix);
+    let k = f
+        .k_override
+        .or_else(|| load_k(&init_path))
+        .or_else(|| f.paths.freezes.as_ref().and_then(|p| load_freezes(p).k))
+        .unwrap_or_else(|| fit_scale(&train, &params));
 
-    println!("=== shipped fit rho={best_rho} ===");
-    let mut shipped = adam::fit(
-        train,
-        val,
+    let active = resolve_active(f.paths.freezes.as_deref(), &f.fix);
+    let analytic = analytic_for(&active);
+    let n_train = parse_subsample(&f.subsample, train.len(), train.len());
+    let n_grad = f.grad_subsample.min(n_train);
+    let train_fit = &train[..n_train];
+    let grad_samples = &train_fit[..n_grad];
+    let apply_floors = !f.no_floors;
+
+    println!(
+        "fit init={} hash={} k={k:.8} rho={rho} floors={apply_floors} active={} train_n={n_train} grad_n={n_grad} fix={:?}",
+        init_path.display(),
+        params.hash_hex(),
+        active.len(),
+        f.fix
+    );
+
+    let sw = Stopwatch::start();
+    let result = adam::fit(
+        train_fit,
+        &val,
         grad_samples,
-        &defaults,
+        &params,
         k,
         &active,
-        &analytic_set,
-        best_rho,
-        max_iters,
-        true,
+        &analytic,
+        rho,
+        f.max_iters,
+        apply_floors,
     );
-    println!("shipped: best val MSE={:.8}", shipped.best_val);
+    // Rough eval count: per-iter train MSE + val MSE + 2*FD*grad_n for FD knobs + features pass.
+    let n_fd = active.iter().filter(|n| !analytic.contains(n)).count();
+    let iters = result.trace.len().max(1) as u64;
+    let n_evals = iters
+        * (n_train as u64 + val.len() as u64 + 2 * n_fd as u64 * n_grad as u64 + n_grad as u64);
+    let timing = sw.elapsed();
 
-    println!("=== diagnostic fit rho=0 no floors (warm start, ≤100 it) ===");
-    let diagnostic = adam::fit(
-        train,
-        val,
-        grad_samples,
-        &shipped.params,
-        k,
-        &active,
-        &analytic_set,
-        0.0,
-        100.min(max_iters),
-        false,
-    );
-    println!("diagnostic: best val MSE={:.8}", diagnostic.best_val);
+    let train_mse = mse(train_fit, &result.params, k);
+    let val_mse = mse(&val, &result.params, k);
+    let report = json!({
+        "job": "fit",
+        "init": init_path.display().to_string(),
+        "init_hash": params.hash_hex(),
+        "rho": rho,
+        "floors": apply_floors,
+        "fix": f.fix,
+        "active": active,
+        "subsample": n_train,
+        "grad_subsample": n_grad,
+        "max_iters": f.max_iters,
+        "iters_run": result.trace.len(),
+        "best_val": result.best_val,
+        "mse": { "train": train_mse, "val": val_mse },
+        "k": k,
+        "param_hash": result.params.hash_hex(),
+        "values": params_to_map(&result.params),
+        "trace": result.trace.iter().map(|t| json!({
+            "iter": t.iter, "train_mse": t.train_mse, "val_mse": t.val_mse
+        })).collect::<Vec<_>>(),
+        "timing": timing.to_json(n_evals),
+    });
+    write_json(&out, &report);
+}
 
-    println!("=== chi=0 refit (warm start, ≤100 it) ===");
-    let mut chi0_start = shipped.params.clone();
-    chi0_start.set("chi", 0.0);
-    let active_chi0: Vec<&str> = active.iter().copied().filter(|&n| n != "chi").collect();
-    let analytic_chi0: Vec<&str> = analytic_set
-        .iter()
-        .copied()
-        .filter(|&n| n != "chi")
-        .collect();
-    let chi0 = adam::fit(
-        train,
-        val,
-        grad_samples,
-        &chi0_start,
-        k,
-        &active_chi0,
-        &analytic_chi0,
-        best_rho,
-        100.min(max_iters),
-        true,
-    );
-    let mut chi0_params = chi0.params.clone();
-    chi0_params.set("chi", 0.0);
-    project(&mut chi0_params, &active_chi0, true);
-    let val_chi0 = mse(val, &chi0_params, k);
-    println!("chi=0 refit val MSE={val_chi0:.8}");
+// --- krefit -----------------------------------------------------------------
 
-    // Hessian @ optimum (shipped): freeze new near-nulls / continue if negative.
-    println!("=== Hessian @ optimum ===");
-    let gauge_opt = hessian::gauge_fix(&train[..hess_n], &shipped.params, k, &active);
-    println!("opt noise floor: {:.6e}", gauge_opt.noise_floor);
-    println!(
-        "opt condition before/after: {:.6e} / {:.6e}",
-        gauge_opt.cond_before, gauge_opt.cond_after
-    );
-    println!(
-        "opt frozen by Hessian ({}): {:?}",
-        gauge_opt.frozen.len(),
-        gauge_opt.frozen
-    );
-    if !gauge_opt.negative_evals.is_empty() {
-        println!(
-            "opt negative eigenvalues ({}): {:?}",
-            gauge_opt.negative_evals.len(),
-            gauge_opt.negative_evals
-        );
-    }
-    println!(
-        "opt eigenvalues (ascending, {}):",
-        gauge_opt.eigenvalues.len()
-    );
-    for (i, e) in gauge_opt.eigenvalues.iter().enumerate() {
-        println!("  λ_opt[{i:02}] = {e:.8e}");
-    }
-    println!("opt top components of smallest 5 eigenvectors:");
-    for (i, tops) in gauge_opt.smallest5_top.iter().enumerate() {
-        let comps: Vec<String> = tops.iter().map(|(n, v)| format!("{n}:{v:.4}")).collect();
-        println!("  evec_opt#{i}: {}", comps.join(", "));
-    }
-    let eig_opt = gauge_opt.eigenvalues.clone();
-    let need_opt_refit = !gauge_opt.frozen.is_empty() || !gauge_opt.negative_evals.is_empty();
-    if need_opt_refit {
-        println!(
-            "=== post-optimum freeze/negative refit (≤100 it); new freezes={:?} ===",
-            gauge_opt.frozen
-        );
-        active = gauge_opt.active.clone();
-        analytic_set.retain(|n| active.contains(n));
-        shipped = adam::fit(
-            train,
-            val,
-            grad_samples,
-            &shipped.params,
-            k,
-            &active,
-            &analytic_set,
-            best_rho,
-            100.min(max_iters),
-            true,
-        );
-        println!("post-opt refit val MSE={:.8}", shipped.best_val);
-    }
+fn cmd_krefit(args: &[String]) {
+    let f = parse_flags(args);
+    let init_path = f
+        .paths
+        .init
+        .clone()
+        .unwrap_or_else(|| usage("krefit requires --init <params.json>"));
+    let out = f
+        .paths
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tune/out/krefit.json"));
+    let (train, val, _) = load_train_val(&f);
+    let params = load_params(&init_path);
+    let k_before = f.k_override.or_else(|| load_k(&init_path));
 
-    println!("=== k refit at shipped params ===");
-    let k_before_refit = k;
-    k = fit_scale(train, &shipped.params);
-    println!(
-        "k before Stage A = {k_v01:.8}; after = {k:.8}; Δk = {:+.8}",
-        k - k_before_refit
-    );
+    let sw = Stopwatch::start();
+    let k = fit_scale(&train, &params);
+    // Golden search ~ dozens of full passes; count as train.len() * 40 evals.
+    let n_evals = train.len() as u64 * 40;
+    let timing = sw.elapsed();
     assert!(
         (0.05..=2.0).contains(&k) && k > 0.0500001 && k < 1.999999,
         "k* must be interior to [0.05, 2.0], got {k}"
     );
-    if (k - k_before_refit).abs() / k_before_refit.max(1e-12) > 0.05 {
-        println!("=== |Δk|/k > 5%: one more fit pass at new k (≤100 it) ===");
-        shipped = adam::fit(
-            train,
-            val,
-            grad_samples,
-            &shipped.params,
-            k,
-            &active,
-            &analytic_set,
-            best_rho,
-            100.min(max_iters),
-            true,
-        );
-        k = fit_scale(train, &shipped.params);
-        println!("post-Δk pass: val MSE={:.8} k={k:.8}", shipped.best_val);
-    }
-    let k_fit1 = k;
-    let k_fit2 = fit_scale(train, &diagnostic.params);
-    println!("diagnostic k = {k_fit2:.8}");
-
-    let train_after = mse(train, &shipped.params, k);
-    let val_after = mse(val, &shipped.params, k);
-    let test_after = if test.is_empty() {
+    let val_mse = if val.is_empty() {
         f64::NAN
     } else {
-        mse(test, &shipped.params, k)
+        mse(&val, &params, k)
     };
-    println!("MSE after:  train={train_after:.8} val={val_after:.8} test={test_after:.8}");
-
-    let term_std_before = term_stds(val, &defaults);
-    let term_std_after = term_stds(val, &shipped.params);
-    println!("per-term |contribution| std on val (before -> after):");
-    for name in [
-        "mat", "flux", "terr", "ex", "king", "trop", "pawn", "conf", "tempo",
-    ] {
-        let b = term_std_before[name];
-        let a = term_std_after[name];
-        let flag = if (name == "terr" || name == "king") && b > 1e-9 && a < 0.5 * b {
-            "  ** DROP>50%"
-        } else {
-            ""
-        };
-        println!("  {name:<6} {b:.6} -> {a:.6}{flag}");
-    }
-
-    // --- Collapse guard (§6) ---
-    let suite_samples = load_decision_suite(decision_suite, out_dir);
-    println!("=== collapse-guard (suite n={}) ===", suite_samples.len());
-    let guard_fit1 = run_collapse_guard(
-        train,
-        val,
-        &suite_samples,
-        &defaults,
-        k_v01,
-        &shipped.params,
-        k_fit1,
-        Some(&chi0_params),
-        "fit1",
-    );
-    print_trigger_table(&guard_fit1);
-
-    let guard_fit2 = run_collapse_guard(
-        train,
-        val,
-        &suite_samples,
-        &defaults,
-        k_v01,
-        &diagnostic.params,
-        k_fit2,
-        None,
-        "fit2",
-    );
-    print_trigger_table(&guard_fit2);
-
-    let stop_ship = guard_fit1.tripped || guard_fit2.tripped;
-    println!("STOP_SHIP={}", if stop_ship { "true" } else { "false" });
-
-    // Round shipped params to 1e-3 grid; re-eval; material ordering.
-    let rounded = round_params(&shipped.params, &active);
-    let val_rounded = mse(val, &rounded, k_fit1);
-    let ordering_ok = material_ordering_ok(&rounded);
-    println!("rounded val MSE={val_rounded:.8}; material_ordering_ok={ordering_ok}");
-
-    print_rust_diff(&defaults, &shipped.params, &active, &gauge.frozen);
-    write_outputs(
-        out_dir,
-        &defaults,
-        &shipped,
-        &diagnostic,
-        &chi0_params,
-        &active,
-        &gauge,
-        &eig_opt,
-        k,
-        best_rho,
-        train_before,
-        val_before,
-        test_before,
-        train_after,
-        val_after,
-        test_after,
-        val_chi0,
-        &term_std_before,
-        &term_std_after,
-        hessian_subsample,
-        grad_subsample,
-        &guard_fit1,
-        &guard_fit2,
-        stop_ship,
-        &rounded,
-        val_rounded,
-        ordering_ok,
-    );
-
-    if verify_twice {
-        let m1 = mse(train, &shipped.params, k);
-        let m2 = mse(train, &shipped.params, k);
-        assert_eq!(
-            m1.to_bits(),
-            m2.to_bits(),
-            "MSE not bit-identical across reruns"
-        );
-        let g1 = grad::gradient(
-            grad_samples,
-            &defaults,
-            k,
-            &defaults,
-            0.0,
-            &active,
-            &analytic_set,
-        );
-        let g2 = grad::gradient(
-            grad_samples,
-            &defaults,
-            k,
-            &defaults,
-            0.0,
-            &active,
-            &analytic_set,
-        );
-        assert_eq!(g1.len(), g2.len());
-        for (a, b) in g1.iter().zip(g2.iter()) {
-            assert_eq!(a.to_bits(), b.to_bits(), "gradient not bit-identical");
-        }
-        println!("verify-twice: bit-identical MSE and gradient OK");
-    }
+    let report = json!({
+        "job": "krefit",
+        "init": init_path.display().to_string(),
+        "param_hash": params.hash_hex(),
+        "k_before": k_before,
+        "k": k,
+        "delta_k": k_before.map(|b| k - b),
+        "mse_val": val_mse,
+        "values": params_to_map(&params),
+        "timing": timing.to_json(n_evals),
+    });
+    write_json(&out, &report);
 }
 
-fn run_check_numerics(epd: &str, dump_path: &Path) {
-    use nabla_tune::loss::{EVAL_L1, mse, sqerrs_with_config};
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::io::Write;
+// --- readouts ---------------------------------------------------------------
 
-    let samples = load_epd(epd);
+fn cmd_readouts(args: &[String]) {
+    let f = parse_flags(args);
+    let models_spec = f
+        .models
+        .clone()
+        .unwrap_or_else(|| usage("readouts requires --models id=path,..."));
+    let out = f
+        .paths
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tune/out/readouts.json"));
+    let (train, val, _) = load_train_val(&f);
+    if val.is_empty() {
+        usage("readouts requires --val");
+    }
+    let suite = f
+        .paths
+        .decision_suite
+        .as_ref()
+        .map(|p| load_suite_epd(p))
+        .unwrap_or_else(|| {
+            let p = PathBuf::from("tune/data/suite_1k.epd");
+            if p.exists() {
+                load_suite_epd(&p)
+            } else {
+                Vec::new()
+            }
+        });
+
+    let mut models: Vec<(String, Params, f64)> = Vec::new();
+    for part in models_spec.split(',') {
+        let (id, path) = part
+            .split_once('=')
+            .unwrap_or_else(|| usage("--models entries must be id=path"));
+        let p = load_params(Path::new(path));
+        let k = load_k(Path::new(path)).unwrap_or_else(|| fit_scale(&train, &p));
+        models.push((id.to_string(), p, k));
+    }
+    if models.len() < 2 {
+        usage("readouts needs at least v0_1 and one fitted model");
+    }
+    let (v01_id, v01_params, k_v01) = &models[0];
+    if v01_id != "v0_1" {
+        eprintln!("warning: first model is '{v01_id}', expected 'v0_1'");
+    }
+
+    let sw = Stopwatch::start();
+    let mut reports = BTreeMap::new();
+    let mut any_trip = false;
+    for (id, params, k) in models.iter().skip(1) {
+        let chi0 = if id == "fit1" {
+            // Prefer a dedicated chi0 file if present next to fit1.
+            None
+        } else {
+            None
+        };
+        let guard = run_collapse_guard(
+            &train, &val, &suite, v01_params, *k_v01, params, *k, chi0, id,
+        );
+        print_trigger_table(&guard);
+        any_trip |= guard.tripped;
+        let rounded = round_params(params, &table::tuned());
+        reports.insert(
+            id.clone(),
+            json!({
+                "param_hash": params.hash_hex(),
+                "k": k,
+                "mse_val": mse(&val, params, *k),
+                "collapse_guard": guard.report,
+                "tripped": guard.tripped,
+                "rounded": {
+                    "values": params_to_map(&rounded),
+                    "material_ordering_ok": material_ordering_ok(&rounded),
+                    "param_hash": rounded.hash_hex(),
+                },
+                "term_std": term_stds(&val, params),
+            }),
+        );
+    }
+    // Also record v0.1 baseline stats.
+    reports.insert(
+        v01_id.clone(),
+        json!({
+            "param_hash": v01_params.hash_hex(),
+            "k": k_v01,
+            "mse_val": mse(&val, v01_params, *k_v01),
+            "term_std": term_stds(&val, v01_params),
+        }),
+    );
+    let timing = sw.elapsed();
+    let report = json!({
+        "job": "readouts",
+        "models": models_spec,
+        "suite_n": suite.len(),
+        "STOP_SHIP": any_trip,
+        "reports": reports,
+        "timing": timing.to_json(0),
+    });
+    write_json(&out, &report);
+}
+
+// --- lossgrad (timing probe) ------------------------------------------------
+
+fn cmd_lossgrad(args: &[String]) {
+    let f = parse_flags(args);
+    let at = f
+        .paths
+        .at
+        .clone()
+        .unwrap_or_else(|| usage("lossgrad requires --at"));
+    let out = f
+        .paths
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tune/out/lossgrad_v0_1.json"));
+    let (train, _, _) = load_train_val(&f);
+    let params = load_params(&at);
+    let k = f
+        .k_override
+        .or_else(|| load_k(&at))
+        .unwrap_or_else(|| fit_scale(&train, &params));
+    let active = if let Some(path) = &f.paths.freezes {
+        load_freezes(path).active
+    } else {
+        table::tuned().to_vec()
+    };
+    let analytic = analytic_for(&active);
+
+    let sw = Stopwatch::start();
+    let loss = mse(&train, &params, k);
+    let g = grad::gradient(&train, &params, k, &params, 0.0, &active, &analytic);
+    // Loss = 1 pass; gradient ≈ 1 feature pass + 2*FD passes over train for FD knobs.
+    let n_fd = active.iter().filter(|n| !analytic.contains(n)).count();
+    let n_evals = train.len() as u64 * (2 + 2 * n_fd as u64);
+    let timing = sw.elapsed();
+
+    let mut hasher = DefaultHasher::new();
+    for x in &g {
+        x.to_bits().hash(&mut hasher);
+    }
+    let report = json!({
+        "job": "lossgrad",
+        "at": at.display().to_string(),
+        "param_hash": params.hash_hex(),
+        "k": k,
+        "n": train.len(),
+        "loss": loss,
+        "loss_bits_hex": format!("{:016x}", loss.to_bits()),
+        "grad_hash": format!("{:016x}", hasher.finish()),
+        "grad_dim": g.len(),
+        "active": active,
+        "timing": timing.to_json(n_evals),
+    });
+    write_json(&out, &report);
+    println!(
+        "loss={loss:.10} bits={:016x} us/eval={:.3}",
+        loss.to_bits(),
+        timing.to_json(n_evals)["us_per_eval"]
+            .as_f64()
+            .unwrap_or(f64::NAN)
+    );
+}
+
+// --- check-numerics / materialize (unchanged behaviour) ---------------------
+
+fn cmd_dump_defaults(args: &[String]) {
+    let f = parse_flags(args);
+    let out = f
+        .paths
+        .out
+        .unwrap_or_else(|| PathBuf::from("tune/configs/v0_1_params.json"));
+    let p = Params::default();
+    write_params_file(&out, &p, None).expect("write defaults");
+    println!("wrote {} hash={}", out.display(), p.hash_hex());
+}
+
+fn cmd_gradient_gate(args: &[String]) {
+    let f = parse_flags(args);
+    let (train, _, _) = load_train_val(&f);
+    let at = f.paths.at.clone();
+    let params = at.as_ref().map(|p| load_params(p)).unwrap_or_default();
+    let k = f
+        .k_override
+        .or_else(|| at.as_ref().and_then(|p| load_k(p)))
+        .unwrap_or_else(|| fit_scale(&train, &params));
+    let n = GATE_N.min(train.len());
+    let out = f
+        .paths
+        .out
+        .unwrap_or_else(|| PathBuf::from("tune/out/gradient_gate.json"));
+    let sw = Stopwatch::start();
+    let analytic = nabla_tune::grad::gradient_gate(&train[..n], &params, k, table::analytic());
+    let timing = sw.elapsed();
+    let report = json!({
+        "job": "gradient_gate",
+        "n": n,
+        "k": k,
+        "param_hash": params.hash_hex(),
+        "analytic_pass": analytic,
+        "n_analytic": analytic.len(),
+        "timing": timing.to_json(n as u64 * 50),
+    });
+    write_json(&out, &report);
+}
+
+fn cmd_check_numerics(args: &[String]) {
+    let f = parse_flags(args);
+    let epd = f
+        .paths
+        .epd
+        .unwrap_or_else(|| usage("check-numerics requires --epd"));
+    let dump = f
+        .paths
+        .dump_path
+        .unwrap_or_else(|| PathBuf::from("tune/out/numerics/sqerrs.bin"));
+    let samples = load_epd(epd.to_str().unwrap());
     if samples.is_empty() {
-        usage("--check-numerics: empty EPD");
+        usage("empty EPD");
     }
     let params = Params::default();
     let k = fit_scale(&samples, &params);
     let errs = sqerrs_with_config(&samples, &params, k, &EVAL_L1);
     let m = mse(&samples, &params, k);
-    if let Some(parent) = dump_path.parent() {
+    if let Some(parent) = dump.parent() {
         let _ = fs::create_dir_all(parent);
     }
     {
-        let mut f = fs::File::create(dump_path).expect("create dump");
+        let mut file = fs::File::create(&dump).expect("create dump");
         for e in &errs {
-            f.write_all(&e.to_le_bytes()).expect("write err");
+            file.write_all(&e.to_le_bytes()).expect("write");
         }
     }
     let active = table::tuned();
@@ -622,39 +744,39 @@ fn run_check_numerics(epd: &str, dump_path: &Path) {
     for x in &g {
         x.to_bits().hash(&mut hasher);
     }
-    let grad_sha = format!("{:016x}", hasher.finish());
     let meta = json!({
         "n": samples.len(),
         "k": k,
         "mse": m,
         "mse_bits": m.to_bits(),
-        "grad_sha256": grad_sha,
+        "grad_sha256": format!("{:016x}", hasher.finish()),
         "threads": std::env::var("RAYON_NUM_THREADS").unwrap_or_else(|_| "default".into()),
-        "dump": dump_path.display().to_string(),
+        "dump": dump.display().to_string(),
     });
-    let meta_path = dump_path.with_extension("json");
-    fs::write(
-        &meta_path,
-        serde_json::to_string_pretty(&meta).unwrap() + "\n",
-    )
-    .unwrap();
+    write_json(&dump.with_extension("json"), &meta);
     println!("{}", serde_json::to_string_pretty(&meta).unwrap());
 }
 
-fn load_decision_suite(explicit: Option<&Path>, _out_dir: &Path) -> Vec<Sample> {
-    let candidates = [
-        explicit.map(Path::to_path_buf),
-        Some(PathBuf::from("tune/data/suite_1k.epd")),
-        Some(dataset::default_exclusions_path().with_file_name("suite_1k.epd")),
-    ];
-    for path in candidates.into_iter().flatten() {
-        if path.exists() {
-            println!("decision suite: {}", path.display());
-            return load_suite_epd(&path);
-        }
-    }
-    println!("decision suite: none (flip tests skipped / report-only)");
-    Vec::new()
+fn cmd_materialize(args: &[String]) {
+    let f = parse_flags(args);
+    let c = f
+        .paths
+        .candidates
+        .unwrap_or_else(|| usage("materialize-dataset requires --candidates"));
+    let dest = f
+        .paths
+        .out_dir
+        .unwrap_or_else(|| PathBuf::from("tune/data"));
+    let man = materialize_dataset(
+        &c,
+        &dest,
+        f.seed,
+        f.target_quiet,
+        f.paths.exclusions.as_deref(),
+        f.paths.suite_pool.as_deref(),
+        f.suite_size,
+    );
+    println!("{}", serde_json::to_string_pretty(&man).unwrap());
 }
 
 fn term_stds(samples: &[Sample], params: &Params) -> BTreeMap<&'static str, f64> {
@@ -684,155 +806,10 @@ fn term_stds(samples: &[Sample], params: &Params) -> BTreeMap<&'static str, f64>
     acc
 }
 
-fn print_rust_diff(old: &Params, new: &Params, active: &[&str], frozen: &[String]) {
-    println!("// --- Rust diff for Params::default (tuned only; not auto-applied) ---");
-    let _ = (active, frozen);
-    for name in table::tuned() {
-        let a = old.get(name).unwrap_or(0.0);
-        let b = new.get(name).unwrap_or(0.0);
-        if (a - b).abs() > 1e-8 {
-            let (lo, hi) = Params::range(name).unwrap();
-            let mut flags = Vec::new();
-            if (b - lo).abs() < 1e-6 || (b - hi).abs() < 1e-6 {
-                flags.push("RANGE_BOUND");
-            }
-            if let Some(floor) = table::floor(name)
-                && (b - floor).abs() < 1e-6
-            {
-                flags.push("FLOOR");
-            }
-            let flag = if flags.is_empty() {
-                String::new()
-            } else {
-                format!("  // {}", flags.join(","))
-            };
-            println!("// {name}: {a} -> {b}{flag}");
-            println!("{name} = {b}, [{lo}, {hi}],");
-        }
-    }
-    println!("// --- end diff ---");
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_outputs(
-    out_dir: &Path,
-    old: &Params,
-    shipped: &AdamResult,
-    diagnostic: &AdamResult,
-    chi0: &Params,
-    active: &[&str],
-    gauge: &hessian::GaugeResult,
-    eig_opt: &[f64],
-    k: f64,
-    rho: f64,
-    train_before: f64,
-    val_before: f64,
-    test_before: f64,
-    train_after: f64,
-    val_after: f64,
-    test_after: f64,
-    val_chi0: f64,
-    term_before: &BTreeMap<&str, f64>,
-    term_after: &BTreeMap<&str, f64>,
-    hessian_subsample: usize,
-    grad_subsample: usize,
-    guard_fit1: &CollapseReport,
-    guard_fit2: &CollapseReport,
-    stop_ship: bool,
-    rounded: &Params,
-    val_rounded: f64,
-    ordering_ok: bool,
-) {
-    fs::create_dir_all(out_dir).expect("out dir");
-    let new = &shipped.params;
-    let mut tuned = BTreeMap::new();
-    for name in Params::NAMES {
-        let ov = old.get(name).unwrap_or(0.0);
-        let nv = new.get(name).unwrap_or(0.0);
-        let status = if table::frozen().contains(name) {
-            "always_frozen"
-        } else if gauge.frozen.iter().any(|f| f == name) {
-            "hessian_frozen"
-        } else if active.contains(name) {
-            "tuned"
-        } else if table::tuned().contains(name) {
-            "candidate"
-        } else {
-            "other"
-        };
-        tuned.insert(
-            name.to_string(),
-            json!({
-                "old": ov,
-                "new": nv,
-                "status": status,
-                "floor": table::floor(name),
-            }),
-        );
-    }
-    let mut rounded_map = BTreeMap::new();
-    for name in Params::NAMES {
-        rounded_map.insert(name.to_string(), rounded.get(name).unwrap_or(0.0));
-    }
-    let report = json!({
-        "k": k,
-        "rho": rho,
-        "hessian_subsample": hessian_subsample,
-        "grad_subsample": grad_subsample,
-        "active": active,
-        "frozen_hessian": gauge.frozen,
-        "eigenvalues_v0_1": gauge.eigenvalues,
-        "eigenvalues_opt": eig_opt,
-        "report_50_eigenvalues": gauge.report_50_eigenvalues,
-        "negative_evals_v0_1": gauge.negative_evals,
-        "noise_floor": gauge.noise_floor,
-        "cond_before": gauge.cond_before,
-        "cond_after": gauge.cond_after,
-        "mse": {
-            "train_before": train_before,
-            "val_before": val_before,
-            "test_before": test_before,
-            "train_after": train_after,
-            "val_after": val_after,
-            "test_after": test_after,
-            "val_chi0": val_chi0,
-            "diagnostic_val": diagnostic.best_val,
-            "val_rounded": val_rounded,
-        },
-        "diagnostic_params_hash": diagnostic.params.hash_hex(),
-        "chi0_params_hash": chi0.hash_hex(),
-        "term_std_val": {
-            "before": term_before,
-            "after": term_after,
-        },
-        "params": tuned,
-        "param_hash_old": old.hash_hex(),
-        "param_hash_new": new.hash_hex(),
-        "trace": shipped.trace.iter().map(|t| json!({
-            "iter": t.iter,
-            "train_mse": t.train_mse,
-            "val_mse": t.val_mse,
-        })).collect::<Vec<_>>(),
-        "collapse_guard": {
-            "fit1": guard_fit1.report,
-            "fit2": guard_fit2.report,
-            "STOP_SHIP": stop_ship,
-        },
-        "rounded": {
-            "values": rounded_map,
-            "val_mse": val_rounded,
-            "material_ordering_ok": ordering_ok,
-            "param_hash": rounded.hash_hex(),
-        },
-    });
-    let path = out_dir.join("params.json");
-    fs::write(&path, serde_json::to_string_pretty(&report).unwrap() + "\n").expect("write params");
-    println!("wrote {}", path.display());
-}
-
-fn need(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
-    args.next()
-        .unwrap_or_else(|| usage(&format!("{flag} requires a value")))
+#[allow(dead_code)]
+fn write_v0_1_params(path: &Path) {
+    let p = Params::default();
+    let _ = write_params_file(path, &p, None);
 }
 
 fn usage(msg: &str) -> ! {

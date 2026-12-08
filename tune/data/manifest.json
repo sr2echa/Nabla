@@ -131,8 +131,8 @@
     "train.epd": "59a05ea97280fdf2f3d581b3dc3c0fb2afb6b6c7cc316ae43dd7de9dcbddc5a2",
     "val.epd": "cdb7b856cb1ed55b6890a297a9ffaf000449e292e7d92184e9b6a8c031e7700c",
     "test.epd": "3f9a2e451a3b16d404fb30481825da0fd6d1d0eb889dd75da0c045b03a50cdb7",
-    "sample_20k.epd": "74bdaf5d192c50089370ac3496fda9704e7f8277219a32e04f6536a568cd0504",
-    "suite_1k.epd": "6856ed0f9d4088c40a1489718efbba0ca4a4827a075ea487653416a243fc16c1"
+    "suite_1k.epd": "6856ed0f9d4088c40a1489718efbba0ca4a4827a075ea487653416a243fc16c1",
+    "sample_20k.epd": "74bdaf5d192c50089370ac3496fda9704e7f8277219a32e04f6536a568cd0504"
   },
   "counts": {
     "all_quiet_deduped": 1546418,
@@ -191,5 +191,49 @@
       "[.75,1]": 28209,
       "[0,.25)": 6529
     }
+  },
+  "pack": {
+    "branch": "tune/texel-v1-data",
+    "compression": "zstd -19",
+    "max_blob_bytes": 99614720,
+    "artifacts": [
+      {
+        "name": "train.epd",
+        "sha256": "59a05ea97280fdf2f3d581b3dc3c0fb2afb6b6c7cc316ae43dd7de9dcbddc5a2",
+        "bytes": 85450162,
+        "zst": "train.epd.zst",
+        "zst_bytes": 16506551
+      },
+      {
+        "name": "val.epd",
+        "sha256": "cdb7b856cb1ed55b6890a297a9ffaf000449e292e7d92184e9b6a8c031e7700c",
+        "bytes": 4769818,
+        "zst": "val.epd.zst",
+        "zst_bytes": 961294
+      },
+      {
+        "name": "test.epd",
+        "sha256": "3f9a2e451a3b16d404fb30481825da0fd6d1d0eb889dd75da0c045b03a50cdb7",
+        "bytes": 4731226,
+        "zst": "test.epd.zst",
+        "zst_bytes": 952347
+      },
+      {
+        "name": "suite_1k.epd",
+        "sha256": "6856ed0f9d4088c40a1489718efbba0ca4a4827a075ea487653416a243fc16c1",
+        "bytes": 62652,
+        "zst": "suite_1k.epd.zst",
+        "zst_bytes": 21167
+      },
+      {
+        "name": "sample_20k.epd",
+        "sha256": "74bdaf5d192c50089370ac3496fda9704e7f8277219a32e04f6536a568cd0504",
+        "bytes": 1898416,
+        "zst": "sample_20k.epd.zst",
+        "zst_bytes": 530778
+      }
+    ],
+    "packed_utc": "2026-12-08T13:13:46Z",
+    "fetch": "git fetch origin tune/texel-v1-data && git checkout origin/tune/texel-v1-data -- tune/data/*.zst tune/data/manifest.json && zstd -d -f tune/data/*.zst"
   }
 }

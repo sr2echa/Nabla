@@ -7,5 +7,7 @@ pub mod features;
 pub mod grad;
 pub mod hessian;
 pub mod loss;
+pub mod params_io;
 pub mod table;
+pub mod timing;
 pub mod triggers;

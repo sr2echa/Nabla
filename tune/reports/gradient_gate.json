@@ -1,0 +1,38 @@
+{
+  "analytic_pass": [
+    "mu_n",
+    "mu_b",
+    "mu_r",
+    "mu_q",
+    "w_0",
+    "w_c",
+    "g_0",
+    "gamma_q",
+    "g_n",
+    "g_b",
+    "g_r",
+    "g_q",
+    "g_k",
+    "h_max_mg",
+    "h_max_eg",
+    "u_bonus",
+    "eps_k",
+    "psi_b",
+    "psi_i",
+    "psi_d",
+    "delta_tempo"
+  ],
+  "job": "gradient_gate",
+  "k": 0.5635496570620313,
+  "n": 10000,
+  "n_analytic": 21,
+  "param_hash": "c3deee9880eb64dc",
+  "timing": {
+    "cpu_s": 4.41,
+    "n_evals": 500000,
+    "nproc": 4,
+    "threads": 4,
+    "us_per_eval": 5.448445458,
+    "wall_s": 2.724222729
+  }
+}
