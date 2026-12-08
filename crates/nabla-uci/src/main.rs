@@ -119,6 +119,8 @@ impl Engine {
         for t in Term::ALL {
             println!("option name Ablate_{} type check default false", t.name());
         }
+        // 10th ablation: Φ-enemy off in king pressure only (bit 9; not a Term).
+        println!("option name Ablate_king_phi type check default false");
         let defaults = Params::default();
         for &name in Params::NAMES {
             if let (Some(def), Some((min, max))) = (defaults.get(name), Params::range(name)) {
@@ -184,16 +186,31 @@ impl Engine {
                 }
             }
             (other, _) if other.starts_with("ablate_") => {
-                match (Term::from_name(&name["ablate_".len()..]), value.as_str()) {
-                    (Some(t), "true") => {
-                        self.cfg.eval.set_enabled(t, false);
-                        true
+                let rest = &name["ablate_".len()..];
+                if rest.eq_ignore_ascii_case("king_phi") {
+                    match value.as_str() {
+                        "true" => {
+                            self.cfg.eval.set_king_phi_enabled(false);
+                            true
+                        }
+                        "false" => {
+                            self.cfg.eval.set_king_phi_enabled(true);
+                            true
+                        }
+                        _ => false,
                     }
-                    (Some(t), "false") => {
-                        self.cfg.eval.set_enabled(t, true);
-                        true
+                } else {
+                    match (Term::from_name(rest), value.as_str()) {
+                        (Some(t), "true") => {
+                            self.cfg.eval.set_enabled(t, false);
+                            true
+                        }
+                        (Some(t), "false") => {
+                            self.cfg.eval.set_enabled(t, true);
+                            true
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 }
             }
             _ => false,

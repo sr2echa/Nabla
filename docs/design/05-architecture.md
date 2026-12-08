@@ -98,7 +98,8 @@ reply is `bestmove 0000`.
 | Option | Purpose | Status |
 | --- | --- | --- |
 | `Param_<symbol>` | Integer-scaled ($`\times 1000`$) override of any coefficient in 02 §9, for SPSA. | Implemented |
-| `Ablate_<term>` | `true` disables one energy term (`mat`, `flux`, `terr`, `ex`, `king`, `trop`, `pawn`, `conf`, `tempo`). | Implemented |
+| `Ablate_<term>` | `true` disables one energy term (`mat`, `flux`, `terr`, `ex`, `king`, `trop`, `pawn`, `conf`, `tempo`). Nine term ablations. | Implemented |
+| `Ablate_king_phi` | `true` drops $\Phi_\text{enemy}$ from king-zone pressure; safe checks and shelter remain (bit 9 of `EvalConfig.disabled`). | Implemented |
 | `ParamsFile` | Load a complete parameter set from TOML. | Milestone 4 |
 | `ResearchDepth` | Enables the AB-*d* research control (03 §4.5). | Milestone 7 |
 

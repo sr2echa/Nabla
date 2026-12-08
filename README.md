@@ -361,8 +361,9 @@ matters in rare tactical explosions.
 `UCI_LimitStrength` / `UCI_Elo` will be offered once a calibration table exists
 (Milestone 5). For tuning, any coefficient can be overridden with
 `setoption name Param_<symbol> value <1000 × value>` (for example
-`Param_chi value 350`), and any term disabled with
-`setoption name Ablate_<term> value true`.
+`Param_chi value 350`), any of the nine energy terms disabled with
+`setoption name Ablate_<term> value true`, and king-zone $\Phi$ pressure
+alone dropped with `setoption name Ablate_king_phi value true`.
 
 ### Analysis commands
 

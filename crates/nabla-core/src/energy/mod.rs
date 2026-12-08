@@ -126,6 +126,11 @@ impl Terms {
     }
 }
 
+/// Bit 9 of [`EvalConfig::disabled`]: drop $\Phi_\text{enemy}$ from king-zone
+/// pressure while keeping safe-check and shelter terms (`Ablate_king_phi`).
+/// Outside [`Term::ALL`] so the WASM term list and JSON shape are unchanged.
+pub const ABLATE_KING_PHI_BIT: u16 = 1 << 9;
+
 /// Evaluation switches that depend on the selection level and on ablations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvalConfig {
@@ -133,6 +138,7 @@ pub struct EvalConfig {
     /// ($\beta_1$; Level 0 only, 02 §5.4).
     pub realisable_capture: bool,
     /// Bit mask of disabled terms (ablations, protocol §7).
+    /// Bits 0–8 follow [`Term`]; bit 9 is [`ABLATE_KING_PHI_BIT`].
     pub disabled: u16,
 }
 
@@ -157,6 +163,20 @@ impl EvalConfig {
             self.disabled |= t.bit();
         }
     }
+
+    /// Whether king-zone $\Phi_\text{enemy}$ pressure is active.
+    pub fn king_phi_enabled(&self) -> bool {
+        self.disabled & ABLATE_KING_PHI_BIT == 0
+    }
+
+    /// Enable or disable `Ablate_king_phi` (`on = true` keeps $\Phi$ pressure).
+    pub fn set_king_phi_enabled(&mut self, on: bool) {
+        if on {
+            self.disabled &= !ABLATE_KING_PHI_BIT;
+        } else {
+            self.disabled |= ABLATE_KING_PHI_BIT;
+        }
+    }
 }
 
 /// Quantities shared by the term computations.
@@ -172,6 +192,8 @@ pub(crate) struct Ctx<'a> {
     pub npm_mg: [f32; 2],
     /// Pieces giving check to the side to move.
     pub checkers: Bitboard,
+    /// When true, king pressure omits $\sum\Phi_\text{enemy}$ over the zone.
+    pub king_phi_off: bool,
 }
 
 impl Ctx<'_> {
@@ -198,6 +220,7 @@ pub fn evaluate_with_fields(pos: &Chess, p: &Params, cfg: &EvalConfig, fields: &
         mass: [0.0; 2],
         npm_mg: [0.0; 2],
         checkers: pos.checkers(),
+        king_phi_off: !cfg.king_phi_enabled(),
     };
     for c in COLORS {
         ctx.mass[idx(c)] = material::rest_mass(&ctx, c);

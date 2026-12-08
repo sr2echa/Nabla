@@ -18,10 +18,15 @@ fn zone(c: Color, king: shakmaty::Square) -> Bitboard {
 }
 
 /// Pressure $P_c$ on king `c` (Eq. (17)).
+///
+/// With `Ablate_king_phi` (`ctx.king_phi_off`), the $\sum\Phi_\text{enemy}$ zone
+/// sum is dropped; safe-check credit and shelter (outside this function) remain.
 fn pressure(ctx: &Ctx, c: Color, king: shakmaty::Square) -> f32 {
     let mut p = 0.0;
-    for sq in rel_squares(c, zone(c, king)) {
-        p += ctx.fields.influence(!c, sq);
+    if !ctx.king_phi_off {
+        for sq in rel_squares(c, zone(c, king)) {
+            p += ctx.fields.influence(!c, sq);
+        }
     }
     p + ctx.p.omega_chk * safe_checks(ctx, c, king) as f32
 }
