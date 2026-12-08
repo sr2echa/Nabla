@@ -1,0 +1,8 @@
+{
+  "coordinates": "both",
+  "cosine_min": 0.999,
+  "norm_ratio": [0.97, 1.03],
+  "s_max": 0.05,
+  "nf_ref": 0.00013989209416731497,
+  "note": "Placeholder pending final M4 commit; coordinates=both means pass requires raw AND range-scaled checks. NOT the final M4 commit."
+}

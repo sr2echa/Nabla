@@ -134,6 +134,14 @@ pub fn load_freezes(path: &Path) -> Freezes {
         fs::read_to_string(path).unwrap_or_else(|e| panic!("read freezes {}: {e}", path.display()));
     let v: Value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("parse freezes {}: {e}", path.display()));
+    let gauge = v.get("gauge_rule").and_then(|x| x.as_str());
+    if gauge != Some("v2.2") {
+        panic!(
+            "freezes {}: missing gauge_rule == \"v2.2\" (got {:?}); refusing Stage A path that could use the old max(cut, noise_floor) rule",
+            path.display(),
+            gauge
+        );
+    }
     let frozen: Vec<String> = v
         .get("frozen")
         .and_then(|x| x.as_array())

@@ -2,7 +2,9 @@
 
 use nabla_core::params::PHI_0;
 use nabla_core::transport;
-use nabla_core::{EvalConfig, Level, Params, SearchConfig, Term, decide, evaluate};
+use nabla_core::{
+    EvalConfig, Level, Params, SearchConfig, Term, decide, evaluate, king_diagnostics,
+};
 use serde_json::{Value, json};
 use shakmaty::{Color, Position, Square};
 
@@ -371,9 +373,9 @@ fn terr_sat_share(samples: &[Sample], params: &Params) -> f64 {
     sat as f64 / total as f64
 }
 
-/// Practical king saturation proxy (plan §6 / Stage A): king term changes by
-/// <1% when `d_max` is doubled → tanh-saturated.
-fn king_sat_share(samples: &[Sample], params: &Params) -> f64 {
+/// Legacy proxy (information only): king term changes by <1% when `d_max` is
+/// doubled. Does **not** enter `trip_sat`.
+pub fn king_sat_share_proxy(samples: &[Sample], params: &Params) -> f64 {
     if samples.is_empty() {
         return 0.0;
     }
@@ -389,6 +391,92 @@ fn king_sat_share(samples: &[Sample], params: &Params) -> f64 {
         }
     }
     sat as f64 / samples.len() as f64
+}
+
+/// Plan §6 v2.3 king saturation: share of (position, side) pairs with
+/// `breakdown/d_max > 2` (tanh saturated) or `z < -5` (dead).
+#[derive(Clone, Copy, Debug)]
+pub struct KingSatV23 {
+    pub saturated_share: f64,
+    pub dead_share: f64,
+    pub share: f64,
+    pub n_pairs: usize,
+    pub n_saturated: usize,
+    pub n_dead: usize,
+    pub n_counted: usize,
+}
+
+pub fn king_sat_share_v23(samples: &[Sample], params: &Params) -> KingSatV23 {
+    let mut n_pairs = 0usize;
+    let mut n_sat = 0usize;
+    let mut n_dead = 0usize;
+    let mut n_counted = 0usize;
+    for s in samples {
+        let diags = king_diagnostics(&s.pos, params, &EVAL_L1);
+        for d in diags.into_iter().flatten() {
+            n_pairs += 1;
+            let saturated = d.breakdown / d.d_max > 2.0;
+            let dead = d.z < -5.0;
+            if saturated {
+                n_sat += 1;
+            }
+            if dead {
+                n_dead += 1;
+            }
+            if saturated || dead {
+                n_counted += 1;
+            }
+        }
+    }
+    let denom = n_pairs.max(1) as f64;
+    KingSatV23 {
+        saturated_share: n_sat as f64 / denom,
+        dead_share: n_dead as f64 / denom,
+        share: n_counted as f64 / denom,
+        n_pairs,
+        n_saturated: n_sat,
+        n_dead,
+        n_counted,
+    }
+}
+
+/// Per-position indicators (0/1) for territory saturation share bootstrap.
+fn terr_sat_indicators(samples: &[Sample], params: &Params) -> Vec<f64> {
+    samples
+        .iter()
+        .map(|s| {
+            let fields = transport::compute(s.pos.board(), params);
+            let mut sat = 0usize;
+            for sq in Square::ALL {
+                let dphi =
+                    (fields.influence(Color::White, sq) - fields.influence(Color::Black, sq)).abs()
+                        / PHI_0;
+                if dphi > 2.0 {
+                    sat += 1;
+                }
+            }
+            sat as f64 / 64.0
+        })
+        .collect()
+}
+
+/// Per-position king v2.3 share (averaged over sides present).
+fn king_sat_v23_indicators(samples: &[Sample], params: &Params) -> Vec<f64> {
+    samples
+        .iter()
+        .map(|s| {
+            let diags = king_diagnostics(&s.pos, params, &EVAL_L1);
+            let mut n = 0usize;
+            let mut c = 0usize;
+            for d in diags.into_iter().flatten() {
+                n += 1;
+                if d.breakdown / d.d_max > 2.0 || d.z < -5.0 {
+                    c += 1;
+                }
+            }
+            if n == 0 { 0.0 } else { c as f64 / n as f64 }
+        })
+        .collect()
 }
 
 fn edge_report(params: &Params) -> Value {
@@ -563,6 +651,9 @@ pub fn run_collapse_guard(
     let trip_b = trip_terr_delta || flip_terr_l1.trip || flip_terr_l2.trip;
 
     // --- (c) χ ---
+    // Plan §6: Δloss_c(M) = val_loss(χ=0 refit of M) − val_loss(M), with k
+    // refit for the χ=0 model (same as v0.1). Before pin23, fit1 used k_model
+    // for the χ=0 params (triggers.rs ~579); that is fixed here.
     let mut p_chi0_v = v01.clone();
     p_chi0_v.set("chi", 0.0);
     let k_chi0_v = if train.is_empty() {
@@ -574,30 +665,56 @@ pub fn run_collapse_guard(
     let d_chi_v = per_pos_delta(&chi0_v_errs, &base_v);
     let ci_chi_v = bootstrap_delta_ci(&d_chi_v, &clusters, N_BOOT, BOOT_SEED);
 
-    let (ci_chi_m, trip_c, chi_mode) = if model_id == "fit1" {
+    let (ci_chi_m, trip_c, chi_mode, k_chi0_m) = if model_id == "fit1" {
         let chi0 = chi0_fit1.expect("fit1 requires chi0_fit1 params");
-        let chi0_errs = sqerrs_with_config(val, chi0, k_model, &cfg_base());
+        let k_chi0_m = if train.is_empty() {
+            k_model
+        } else {
+            fit_scale(train, chi0)
+        };
+        let chi0_errs = sqerrs_with_config(val, chi0, k_chi0_m, &cfg_base());
         let d_chi_m = per_pos_delta(&chi0_errs, &base_m);
         let ci_chi_m = bootstrap_delta_ci(&d_chi_m, &clusters, N_BOOT, BOOT_SEED);
         let trip = ci_chi_v.excludes_zero() && ci_chi_m.includes_zero();
-        (ci_chi_m, trip, "chi0_refit")
+        (ci_chi_m, trip, "chi0_refit", k_chi0_m)
     } else {
-        // fit2 diagnostic: zeroed χ, report-only.
+        // fit2 diagnostic: zeroed χ with k refit, report-only.
         let mut p0 = model.clone();
         p0.set("chi", 0.0);
-        let zero_errs = sqerrs_with_config(val, &p0, k_model, &cfg_base());
+        let k_chi0_m = if train.is_empty() {
+            k_model
+        } else {
+            fit_scale(train, &p0)
+        };
+        let zero_errs = sqerrs_with_config(val, &p0, k_chi0_m, &cfg_base());
         let d = per_pos_delta(&zero_errs, &base_m);
         let ci = bootstrap_delta_ci(&d, &clusters, N_BOOT, BOOT_SEED);
-        (ci, false, "zeroed_report_only")
+        (ci, false, "zeroed_report_only", k_chi0_m)
     };
     let report_only_c = ci_chi_v.includes_zero() || model_id != "fit1";
 
-    // --- T-sat ---
+    // --- T-sat (plan §6 v2.3) ---
     let terr_sat_v = terr_sat_share(val, v01);
     let terr_sat_m = terr_sat_share(val, model);
-    let king_sat_v = king_sat_share(val, v01);
-    let king_sat_m = king_sat_share(val, model);
-    let trip_sat = (terr_sat_m - terr_sat_v) > 0.10 || (king_sat_m - king_sat_v) > 0.10;
+    let king_v23_v = king_sat_share_v23(val, v01);
+    let king_v23_m = king_sat_share_v23(val, model);
+    let king_proxy_v = king_sat_share_proxy(val, v01);
+    let king_proxy_m = king_sat_share_proxy(val, model);
+    let trip_sat = (terr_sat_m - terr_sat_v) > 0.10 || (king_v23_m.share - king_v23_v.share) > 0.10;
+
+    let terr_ind_v = terr_sat_indicators(val, v01);
+    let terr_ind_m = terr_sat_indicators(val, model);
+    let king_ind_v = king_sat_v23_indicators(val, v01);
+    let king_ind_m = king_sat_v23_indicators(val, model);
+    let ci_terr_sat_v = bootstrap_mean_ci(&terr_ind_v, &clusters, N_BOOT, BOOT_SEED);
+    let ci_terr_sat_m = bootstrap_mean_ci(&terr_ind_m, &clusters, N_BOOT, BOOT_SEED);
+    let ci_king_sat_v = bootstrap_mean_ci(&king_ind_v, &clusters, N_BOOT, BOOT_SEED);
+    let ci_king_sat_m = bootstrap_mean_ci(&king_ind_m, &clusters, N_BOOT, BOOT_SEED);
+
+    // Material-ordering margins |n−b| mg/eg (point values; no per-position
+    // sample, so bootstrap CI is not applicable — report point only).
+    let mat_margin_mg = (model.m_n_mg - model.m_b_mg).abs();
+    let mat_margin_eg = (model.m_n_eg - model.m_b_eg).abs();
 
     // --- T-edge (report only) ---
     let edges = edge_report(model);
@@ -645,23 +762,47 @@ pub fn run_collapse_guard(
             "mode": chi_mode,
             "delta_v01": ci_chi_v.to_json(),
             "delta_m": ci_chi_m.to_json(),
+            "k_chi0_v01": k_chi0_v,
+            "k_chi0_m": k_chi0_m,
+            "k_model": k_model,
+            "definition": "Δloss_c = val_loss(χ=0, k_refit) − val_loss(M); k refit on train",
             "trip": trip_c,
             "report_only": report_only_c,
             "note": if report_only_c && ci_chi_v.includes_zero() {
                 "conditional on frozen θ_*; Δloss_c(v0.1) CI includes 0"
             } else if model_id != "fit1" {
-                "fit2 uses zeroed χ (report-only)"
+                "fit2 uses zeroed χ with k refit (report-only)"
             } else {
                 ""
             },
         },
         "T_sat": {
+            "definition": "plan §6 v2.3",
             "terr_share_v01": terr_sat_v,
             "terr_share_m": terr_sat_m,
-            "king_share_v01": king_sat_v,
-            "king_share_m": king_sat_m,
+            "terr_share_v01_ci": ci_terr_sat_v.to_json(),
+            "terr_share_m_ci": ci_terr_sat_m.to_json(),
+            "king_sat_saturated_share_v01": king_v23_v.saturated_share,
+            "king_sat_saturated_share_m": king_v23_m.saturated_share,
+            "king_dead_share_v01": king_v23_v.dead_share,
+            "king_dead_share_m": king_v23_m.dead_share,
+            "king_share_v23_v01": king_v23_v.share,
+            "king_share_v23_m": king_v23_m.share,
+            "king_share_v23_v01_ci": ci_king_sat_v.to_json(),
+            "king_share_v23_m_ci": ci_king_sat_m.to_json(),
+            "n_pairs_v01": king_v23_v.n_pairs,
+            "n_pairs_m": king_v23_m.n_pairs,
+            "king_proxy_share_v01": king_proxy_v,
+            "king_proxy_share_m": king_proxy_m,
             "king_proxy": "rel_change(king, d_max vs 2*d_max) < 1%",
+            "information_only": true,
             "trip": trip_sat,
+        },
+        "material_margins": {
+            "abs_n_minus_b_mg": mat_margin_mg,
+            "abs_n_minus_b_eg": mat_margin_eg,
+            "bootstrap_ci": "not_applicable",
+            "reason": "margins are functions of the parameter vector, not per-position samples",
         },
         "T_edge": edges,
         "suite_n": suite.len(),
@@ -696,12 +837,14 @@ pub fn print_trigger_table(report: &CollapseReport) {
         r["T_c_chi"]["trip"], r["T_c_chi"]["report_only"], r["T_c_chi"]["mode"]
     );
     println!(
-        "T-sat:        trip={}  terr {:.4}->{:.4}  king {:.4}->{:.4}",
+        "T-sat:        trip={}  terr {:.4}->{:.4}  king_v23 {:.4}->{:.4}  (proxy info-only {:.4}->{:.4})",
         r["T_sat"]["trip"],
         r["T_sat"]["terr_share_v01"].as_f64().unwrap_or(0.0),
         r["T_sat"]["terr_share_m"].as_f64().unwrap_or(0.0),
-        r["T_sat"]["king_share_v01"].as_f64().unwrap_or(0.0),
-        r["T_sat"]["king_share_m"].as_f64().unwrap_or(0.0),
+        r["T_sat"]["king_share_v23_v01"].as_f64().unwrap_or(0.0),
+        r["T_sat"]["king_share_v23_m"].as_f64().unwrap_or(0.0),
+        r["T_sat"]["king_proxy_share_v01"].as_f64().unwrap_or(0.0),
+        r["T_sat"]["king_proxy_share_m"].as_f64().unwrap_or(0.0),
     );
     let headline = r["T_edge"]["headline"]
         .as_array()

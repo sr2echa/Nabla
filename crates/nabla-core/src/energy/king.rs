@@ -72,12 +72,26 @@ fn shelter(ctx: &Ctx, c: Color, king: shakmaty::Square) -> f32 {
     h
 }
 
-/// Danger to king `c` (Eq. (19)): a softplus breakdown in the net pressure,
-/// zeroed at no pressure and no shelter, and bounded by $D_\text{max}$.
-fn danger(ctx: &Ctx, c: Color) -> f32 {
-    let Some(king) = ctx.board.king_of(c) else {
-        return 0.0;
-    };
+/// Intermediate quantities of Eq. (19) for one side (diagnostic / T-sat).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DangerTerms {
+    pub p: f32,
+    pub h: f32,
+    pub z: f32,
+    pub breakdown: f32,
+    pub gamma: f32,
+}
+
+impl DangerTerms {
+    /// `gamma · D_max · tanh(breakdown / D_max)` — identical to [`danger`].
+    pub fn danger_value(&self, d_max: f32) -> f32 {
+        self.gamma * d_max * libm::tanhf(self.breakdown / d_max)
+    }
+}
+
+/// Factorisation of [`danger`]: same float ops in the same order.
+fn danger_terms(ctx: &Ctx, c: Color) -> Option<DangerTerms> {
+    let king = ctx.board.king_of(c)?;
     let p = ctx.p;
     let them = !c;
     let queen = if pieces(ctx.board, them, Role::Queen).any() {
@@ -86,12 +100,54 @@ fn danger(ctx: &Ctx, c: Color) -> f32 {
         0.0
     };
     let gamma = p.g_0 * (ctx.npm_mg[idx(them)] / p.npm_0()) * (1.0 + p.gamma_q * queen);
-    let z = (pressure(ctx, c, king) - p.xi * shelter(ctx, c, king) - p.x_0) / p.sigma_b;
+    let press = pressure(ctx, c, king);
+    let shel = shelter(ctx, c, king);
+    let z = (press - p.xi * shel - p.x_0) / p.sigma_b;
     let z_0 = -p.x_0 / p.sigma_b;
     let breakdown = p.sigma_b * (softplus(z) - softplus(z_0));
-    gamma * p.d_max * libm::tanhf(breakdown / p.d_max)
+    Some(DangerTerms {
+        p: press,
+        h: shel,
+        z,
+        breakdown,
+        gamma,
+    })
+}
+
+/// Danger to king `c` (Eq. (19)): a softplus breakdown in the net pressure,
+/// zeroed at no pressure and no shelter, and bounded by $D_\text{max}$.
+fn danger(ctx: &Ctx, c: Color) -> f32 {
+    let Some(terms) = danger_terms(ctx, c) else {
+        return 0.0;
+    };
+    terms.danger_value(ctx.p.d_max)
 }
 
 pub(crate) fn energy(ctx: &Ctx) -> f32 {
     danger(ctx, Color::Black) - danger(ctx, Color::White)
+}
+
+/// Per-side king intermediates for T-sat / diagnostics (read-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KingDiag {
+    pub p: f32,
+    pub h: f32,
+    pub z: f32,
+    pub breakdown: f32,
+    pub gamma: f32,
+    pub d_max: f32,
+    pub danger: f32,
+}
+
+pub(crate) fn diag_for(ctx: &Ctx, c: Color) -> Option<KingDiag> {
+    let terms = danger_terms(ctx, c)?;
+    Some(KingDiag {
+        p: terms.p,
+        h: terms.h,
+        z: terms.z,
+        breakdown: terms.breakdown,
+        gamma: terms.gamma,
+        d_max: ctx.p.d_max,
+        danger: terms.danger_value(ctx.p.d_max),
+    })
 }

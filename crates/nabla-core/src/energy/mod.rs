@@ -20,6 +20,8 @@ use crate::board::{self, COLORS, PIECES, idx, pieces, sign};
 use crate::params::Params;
 use crate::transport::{self, Fields};
 
+pub use king::KingDiag;
+
 /// One additive term of the energy functional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Term {
@@ -209,8 +211,7 @@ pub fn evaluate(pos: &Chess, p: &Params, cfg: &EvalConfig) -> Terms {
     evaluate_with_fields(pos, p, cfg, &fields)
 }
 
-/// As [`evaluate`], reusing precomputed fields.
-pub fn evaluate_with_fields(pos: &Chess, p: &Params, cfg: &EvalConfig, fields: &Fields) -> Terms {
+fn make_ctx<'a>(pos: &'a Chess, p: &'a Params, cfg: &EvalConfig, fields: &'a Fields) -> Ctx<'a> {
     let board = pos.board();
     let mut ctx = Ctx {
         board,
@@ -226,6 +227,12 @@ pub fn evaluate_with_fields(pos: &Chess, p: &Params, cfg: &EvalConfig, fields: &
         ctx.mass[idx(c)] = material::rest_mass(&ctx, c);
         ctx.npm_mg[idx(c)] = non_pawn_material_mg(board, p, c);
     }
+    ctx
+}
+
+/// As [`evaluate`], reusing precomputed fields.
+pub fn evaluate_with_fields(pos: &Chess, p: &Params, cfg: &EvalConfig, fields: &Fields) -> Terms {
+    let ctx = make_ctx(pos, p, cfg, fields);
     let stm = pos.turn();
     let term = |t: Term, f: &dyn Fn() -> f32| if cfg.enabled(t) { f() } else { 0.0 };
     Terms {
@@ -241,6 +248,17 @@ pub fn evaluate_with_fields(pos: &Chess, p: &Params, cfg: &EvalConfig, fields: &
         conf: term(Term::Conf, &|| confinement::energy(&ctx)),
         tempo: term(Term::Tempo, &|| sign(stm) * p.delta_tempo),
     }
+}
+
+/// Per-side king intermediates (`[White, Black]`). Read-only; does not change
+/// any evaluation bit relative to [`evaluate`].
+pub fn king_diagnostics(pos: &Chess, p: &Params, cfg: &EvalConfig) -> [Option<KingDiag>; 2] {
+    let fields = transport::compute(pos.board(), p);
+    let ctx = make_ctx(pos, p, cfg, &fields);
+    [
+        king::diag_for(&ctx, Color::White),
+        king::diag_for(&ctx, Color::Black),
+    ]
 }
 
 /// $\mathrm{NPM}_c$ under middlegame masses.

@@ -14,6 +14,7 @@ pub const EVAL_L1: EvalConfig = EvalConfig {
 /// Chunk size for ordered parallel MSE reduction.
 pub const CHUNK: usize = 4096;
 
+#[derive(Clone)]
 pub struct Sample {
     pub pos: Chess,
     pub result: f32,
