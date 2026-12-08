@@ -1,0 +1,39 @@
+{
+  "thread_bit_identity_pass": true,
+  "fsum": {
+    "n": 20000,
+    "mse_fsum": 0.17625461114347896,
+    "mse_rust": 0.17625461114347893,
+    "rel_err": 1.5747432328470921e-16,
+    "pass": true
+  },
+  "metas": {
+    "1": {
+      "dump": "tune/out/numerics/sqerrs_t1.bin",
+      "grad_sha256": "6369bdac6a49876f",
+      "k": 0.5646066915382275,
+      "mse": 0.17625461114347893,
+      "mse_bits": 4595518261899080251,
+      "n": 20000,
+      "threads": "1"
+    },
+    "2": {
+      "dump": "tune/out/numerics/sqerrs_t2.bin",
+      "grad_sha256": "6369bdac6a49876f",
+      "k": 0.5646066915382275,
+      "mse": 0.17625461114347893,
+      "mse_bits": 4595518261899080251,
+      "n": 20000,
+      "threads": "2"
+    },
+    "8": {
+      "dump": "tune/out/numerics/sqerrs_t8.bin",
+      "grad_sha256": "6369bdac6a49876f",
+      "k": 0.5646066915382275,
+      "mse": 0.17625461114347893,
+      "mse_bits": 4595518261899080251,
+      "n": 20000,
+      "threads": "8"
+    }
+  }
+}
