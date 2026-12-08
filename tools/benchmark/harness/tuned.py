@@ -192,13 +192,29 @@ def load_tuned_param_options(
         opts[key] = milli
 
     if p.suffix.lower() == ".json":
-        data = json.loads(raw)
-        if isinstance(data, dict) and isinstance(data.get("params"), dict):
-            data = data["params"]
+        def _no_dup_object(pairs: list[tuple[Any, Any]]) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for k, v in pairs:
+                ks = str(k)
+                if ks in out:
+                    raise RuntimeError(f"duplicate JSON key {ks!r} in {p}")
+                out[ks] = v
+            return out
+
+        data = json.loads(raw, object_pairs_hook=_no_dup_object)
         if not isinstance(data, dict):
             raise RuntimeError(f"tuned JSON must be an object: {p}")
-        # JSON object keys are unique by parse, but nested merge could still
-        # conflict if the same key appears after unwrapping — check anyway.
+        if isinstance(data.get("params"), dict):
+            # Refuse a top-level Param_* sitting next to a "params" wrapper.
+            top_params = [k for k in data if str(k).startswith("Param_")]
+            if top_params:
+                raise RuntimeError(
+                    f"{p}: refuse top-level Param_* keys {top_params} alongside "
+                    '"params" wrapper — put overrides only inside "params"'
+                )
+            data = data["params"]
+            if not isinstance(data, dict):
+                raise RuntimeError(f'{p}: "params" must be an object')
         for k, v in data.items():
             key = str(k)
             validate_param_key(key, cat)

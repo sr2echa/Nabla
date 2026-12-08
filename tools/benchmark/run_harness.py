@@ -55,8 +55,9 @@ from harness.tuned import (  # noqa: E402
     validate_param_milli,
 )
 
-# Paths whose dirtiness is ignored (harness output / provisioned binaries).
-_DIRTY_IGNORE_PREFIXES = (
+# Only UNTRACKED files under these prefixes are ignored. Any modification,
+# staging, or deletion of a tracked file — including under these dirs — is dirty.
+_DIRTY_IGNORE_UNTRACKED_PREFIXES = (
     "benchmarks/harness/",
     "tools/bench-bin/",
     "target/",
@@ -81,10 +82,11 @@ def _git_head_sha() -> str:
 
 
 def _harness_tree_dirty(*, before_run: bool = True) -> tuple[bool, list[str]]:
-    """Dirty if any non-ignored path is modified/untracked.
+    """Dirty if any tracked file is modified/staged/deleted, anywhere.
 
-    Ignores harness output dirs so a pristine-code checkout with local result
-    JSON does not look dirty.
+    Untracked files under harness output / bench-bin / target may be ignored so
+    local result JSON does not block σ/H5. Tracked edits under those dirs still
+    count as dirty (Evaluator: book_shuffle_meta_*.json must trip the gate).
     """
     try:
         porcelain = subprocess.check_output(
@@ -94,14 +96,21 @@ def _harness_tree_dirty(*, before_run: bool = True) -> tuple[bool, list[str]]:
         return True, ["<git status failed>"]
     dirty_paths: list[str] = []
     for line in porcelain.splitlines():
-        if not line.strip():
+        if len(line) < 4:
             continue
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        if any(path.startswith(p) or path.startswith("./" + p) for p in _DIRTY_IGNORE_PREFIXES):
+        xy, rest = line[:2], line[3:].strip()
+        if " -> " in rest:
+            rest = rest.split(" -> ", 1)[1]
+        path = rest
+        untracked = xy == "??"
+        if untracked and any(
+            path.startswith(p) or path.startswith("./" + p)
+            for p in _DIRTY_IGNORE_UNTRACKED_PREFIXES
+        ):
             continue
-        dirty_paths.append(path)
+        # Tracked change (M/A/D/R/C/U/… in either index or worktree) or
+        # untracked outside the ignore prefixes.
+        dirty_paths.append(f"{xy} {path}")
     return bool(dirty_paths), dirty_paths
 
 
@@ -267,6 +276,8 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
             nodes_only=True,
             # Identical engines: must explicitly disable divergence requirement.
             require_param_hash_divergence=False,
+            # Determinism may opt out of the fastchess 1.8.3 gate explicitly.
+            require_fastchess_183_gate=False,
         )
         g = r["gsprt"]
         pairs = sum(g["ptnml"])
@@ -382,8 +393,9 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     if lvl != 1:
         raise SystemExit(2)  # A1.3: Level 1 only — refuse, do not warn
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
+    allow_sha = bool(getattr(args, "allow_fastchess_sha_mismatch", False))
     try:
-        fc_meta = require_fastchess_183()
+        fc_meta = require_fastchess_183(allow_sha_mismatch=allow_sha)
     except RuntimeError as exc:
         raise SystemExit(2) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
@@ -418,6 +430,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         nodes=PRIMARY_NODES,
         require_param_hash_divergence=True,
         require_fastchess_183_gate=True,
+        allow_fastchess_sha_mismatch=allow_sha,
     )
     if not r.get("usable", True):
         raise SystemExit("sigma run unusable (structural/post-run fail)")
@@ -483,8 +496,9 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
+    allow_sha = bool(getattr(args, "allow_fastchess_sha_mismatch", False))
     try:
-        fc_meta = require_fastchess_183()
+        fc_meta = require_fastchess_183(allow_sha_mismatch=allow_sha)
     except RuntimeError as exc:
         raise SystemExit(2) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
@@ -531,6 +545,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         nodes_only=True,
         require_param_hash_divergence=True,
         require_fastchess_183_gate=True,
+        allow_fastchess_sha_mismatch=allow_sha,
     )
     print(
         json.dumps(
@@ -658,6 +673,14 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="must equal git rev-parse HEAD; refuse dirty tree",
     )
+    sp.add_argument(
+        "--allow-fastchess-sha-mismatch",
+        action="store_true",
+        help=(
+            "documented override for a different-platform fastchess 1.8.3 build; "
+            "version token must still be exactly 1.8.3; recorded in the result"
+        ),
+    )
     sp.set_defaults(func=cmd_measure_sigma_pg)
 
     sp = sub.add_parser("recompute-h5-p90")
@@ -679,6 +702,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         required=True,
         help="must equal git rev-parse HEAD; refuse dirty tree",
+    )
+    sp.add_argument(
+        "--allow-fastchess-sha-mismatch",
+        action="store_true",
+        help=(
+            "documented override for a different-platform fastchess 1.8.3 build; "
+            "version token must still be exactly 1.8.3; recorded in the result"
+        ),
     )
     sp.set_defaults(func=cmd_run_h5)
 

@@ -1,7 +1,7 @@
 {
   "notes": {
     "lc0": "v0.32.1 has no Linux release binary. Source build on this VM failed: no BLAS/OpenCL/CUDA backend available (libopenblas-dev not in apt; meson requires a NN backend). Maia net SHA256s are still locked; Maia match controls need a host with OpenBLAS or DNNL.",
-    "fastchess_tag": "Upstream publishes 1.8.3 as tag v1.8.3-alpha.",
+    "fastchess_tag": "Upstream publishes 1.8.3 as tag v1.8.3-alpha. Harness requires version token exactly 1.8.3 (anchored parse of `fastchess [--version]`). sha256.fastchess pins the Linux x86-64 CI binary used here; `--allow-fastchess-sha-mismatch` is the only documented override for a different-platform 1.8.3 build and is recorded in the result JSON.",
     "ordo": "Installed from release asset ordo-linux64 (not the Windows zip)."
   },
   "sha256": {

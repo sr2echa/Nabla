@@ -426,7 +426,8 @@ def run_match(
     abort_on_structural_fail: bool = True,
     require_param_hash_divergence: bool = True,
     expected_hashes_by_engine: dict[str, str] | None = None,
-    require_fastchess_183_gate: bool = False,
+    require_fastchess_183_gate: bool = True,
+    allow_fastchess_sha_mismatch: bool = False,
     inject: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run a primary-track match.
@@ -481,7 +482,7 @@ def run_match(
     if inject_used:
         fc_ver = "inject"
     elif require_fastchess_183_gate:
-        fc_meta = require_fastchess_183()
+        fc_meta = require_fastchess_183(allow_sha_mismatch=allow_fastchess_sha_mismatch)
         fc_ver = fc_meta["fastchess_version"]
     else:
         fc_ver = fastchess_version()

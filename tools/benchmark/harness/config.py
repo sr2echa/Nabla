@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
+import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,6 +45,15 @@ AVA_PRIME_PARAM = "chi"
 AVA_PRIME_BASE_MILLI = 350
 AVA_PRIME_PERTURB_MILLI = 351
 
+REQUIRED_FASTCHESS_VERSION = "1.8.3"
+# Real fastchess --version line looks like:
+#   fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)
+# Capture the version token exactly; optional "alpha" label is allowed.
+_FASTCHESS_VERSION_RE = re.compile(
+    r"^fastchess(?:\s+alpha)?\s+(?P<ver>\d+\.\d+\.\d+)\b",
+    re.IGNORECASE,
+)
+
 
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
@@ -52,7 +63,12 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-REQUIRED_FASTCHESS_VERSION = "1.8.3"
+def load_hashes_lock() -> dict[str, Any]:
+    return json.loads(LOCKFILE.read_text(encoding="utf-8"))
+
+
+def expected_fastchess_sha256() -> str:
+    return str(load_hashes_lock()["sha256"]["fastchess"])
 
 
 def fastchess_version(bin_path: pathlib.Path | None = None) -> str:
@@ -66,24 +82,49 @@ def fastchess_version(bin_path: pathlib.Path | None = None) -> str:
         return "unknown"
 
 
-def require_fastchess_183(bin_path: pathlib.Path | None = None) -> dict[str, str]:
-    """σ/H5 gate: refuse unless the fastchess binary reports version 1.8.3.
+def parse_fastchess_version_token(version_line: str) -> str | None:
+    """Return the exact ``X.Y.Z`` token from a fastchess --version line, or None."""
+    m = _FASTCHESS_VERSION_RE.match(version_line.strip())
+    return m.group("ver") if m else None
 
-    Upstream tags the 1.8.3 release as ``v1.8.3-alpha``; the version string must
-    contain ``1.8.3``. Exit code 2 for callers that SystemExit on failure.
+
+def require_fastchess_183(
+    bin_path: pathlib.Path | None = None,
+    *,
+    allow_sha_mismatch: bool = False,
+    expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Refuse unless version token is exactly ``1.8.3`` and SHA matches lock.
+
+    ``allow_sha_mismatch`` is a documented override for a different-platform
+    build of the same 1.8.3 release; the result records the override.
     """
     binary = pathlib.Path(bin_path) if bin_path else FASTCHESS
     if not binary.is_file():
         raise RuntimeError(f"fastchess binary missing: {binary}")
-    ver = fastchess_version(binary)
-    if REQUIRED_FASTCHESS_VERSION not in ver:
+    ver_line = fastchess_version(binary)
+    token = parse_fastchess_version_token(ver_line)
+    if token != REQUIRED_FASTCHESS_VERSION:
         raise RuntimeError(
-            f"fastchess version refused: got {ver!r}, need {REQUIRED_FASTCHESS_VERSION} "
-            f"(binary={binary})"
+            f"fastchess version refused: line={ver_line!r} token={token!r}, "
+            f"need exact {REQUIRED_FASTCHESS_VERSION}"
+        )
+    digest = sha256_file(binary)
+    want = expected_sha256 if expected_sha256 is not None else expected_fastchess_sha256()
+    sha_ok = digest == want
+    if not sha_ok and not allow_sha_mismatch:
+        raise RuntimeError(
+            f"fastchess SHA256 mismatch: got {digest}, expected {want} "
+            f"(from {LOCKFILE.name}). Pass allow_sha_mismatch only for a "
+            "documented different-platform 1.8.3 build."
         )
     return {
-        "fastchess_version": ver,
-        "fastchess_sha256": sha256_file(binary),
+        "fastchess_version": ver_line,
+        "fastchess_version_token": token,
+        "fastchess_sha256": digest,
+        "fastchess_sha256_expected": want,
+        "fastchess_sha256_ok": sha_ok,
+        "fastchess_sha_mismatch_override": bool(allow_sha_mismatch) and not sha_ok,
         "fastchess_path": str(binary),
         "fastchess_required": REQUIRED_FASTCHESS_VERSION,
     }

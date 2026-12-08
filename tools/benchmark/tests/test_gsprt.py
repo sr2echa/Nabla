@@ -650,10 +650,10 @@ def test_inject_requires_env_gate() -> None:
 
 
 def test_fastchess_version_gate_fake_binary() -> None:
-    """Item 10: refuse binary that does not report 1.8.3."""
+    """Refuse non-1.8.3 version token (exact parse, not substring)."""
     import tempfile
 
-    from harness.config import require_fastchess_183
+    from harness.config import parse_fastchess_version_token, require_fastchess_183
 
     td = pathlib.Path(tempfile.mkdtemp())
     fake = td / "fastchess"
@@ -667,6 +667,101 @@ def test_fastchess_version_gate_fake_binary() -> None:
         raise AssertionError("expected refuse for non-1.8.3")
     except RuntimeError as exc:
         assert "1.8.3" in str(exc)
+
+
+def test_fastchess_version_token_rejects_substring_fakes() -> None:
+    """Evaluator: '11.8.3', '1.8.30', 'not fastchess 1.8.3' must not pass."""
+    from harness.config import parse_fastchess_version_token, require_fastchess_183
+    import tempfile
+
+    assert parse_fastchess_version_token("fastchess alpha 1.8.3 compiled for ubuntu") == "1.8.3"
+    assert parse_fastchess_version_token("fastchess 1.8.3") == "1.8.3"
+    for fake_line in (
+        "fastchess alpha 11.8.3 compiled for ubuntu",
+        "fastchess 1.8.30",
+        "not fastchess 1.8.3",
+        "fastchess 11.8.3",
+    ):
+        tok = parse_fastchess_version_token(fake_line)
+        assert tok != "1.8.3", fake_line
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    for i, line in enumerate(
+        (
+            "fastchess alpha 11.8.3 compiled for ubuntu",
+            "fastchess 1.8.30",
+            "not fastchess 1.8.3",
+        )
+    ):
+        fake = td / f"fc_{i}"
+        fake.write_text(
+            "#!/bin/sh\nprintf '%s\\n' '" + line.replace("'", "'\\''") + "'\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        try:
+            require_fastchess_183(fake)
+            raise AssertionError(f"expected refuse for {line!r}")
+        except RuntimeError as exc:
+            assert "1.8.3" in str(exc) or "refused" in str(exc).lower()
+
+
+def test_fastchess_sha256_mismatch_refused() -> None:
+    """Pin SHA256 from hashes.lock.json; refuse mismatch unless override."""
+    import tempfile
+
+    from harness.config import require_fastchess_183
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    fake = td / "fastchess"
+    fake.write_text(
+        "#!/bin/sh\necho 'fastchess alpha 1.8.3 compiled for ubuntu-22.04'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    want = "0" * 64
+    try:
+        require_fastchess_183(fake, expected_sha256=want)
+        raise AssertionError("expected SHA mismatch refuse")
+    except RuntimeError as exc:
+        assert "SHA256" in str(exc) or "mismatch" in str(exc).lower()
+    meta = require_fastchess_183(
+        fake, expected_sha256=want, allow_sha_mismatch=True
+    )
+    assert meta["fastchess_version_token"] == "1.8.3"
+    assert meta["fastchess_sha256_ok"] is False
+    assert meta["fastchess_sha_mismatch_override"] is True
+
+
+def test_dirty_tree_tracks_modified_harness_meta() -> None:
+    """Tracked edit under benchmarks/harness/ must be dirty (σ/H5 refuse)."""
+    import run_harness as rh
+
+    meta = ROOT / "benchmarks" / "harness" / "book_shuffle_meta_8moves.json"
+    assert meta.is_file()
+    original = meta.read_text(encoding="utf-8")
+    try:
+        # Force a content change git will see (suffix alone may be a no-op).
+        meta.write_text(original + "\n/* harness dirty-tree probe */\n", encoding="utf-8")
+        dirty, paths = rh._harness_tree_dirty()
+        assert dirty, paths
+        assert any("book_shuffle_meta_8moves.json" in p for p in paths), paths
+        try:
+            rh._require_clean_pinned_tree("deadbeef")
+            raise AssertionError("expected dirty-tree refusal")
+        except SystemExit as exc:
+            assert "dirty" in str(exc).lower()
+    finally:
+        meta.write_text(original, encoding="utf-8")
+
+
+def test_require_fastchess_183_gate_default_true() -> None:
+    import inspect
+
+    from harness import match as match_mod
+
+    sig = inspect.signature(match_mod.run_match)
+    assert sig.parameters["require_fastchess_183_gate"].default is True
 
 
 def test_params_rs_findall_all_57() -> None:
@@ -694,6 +789,41 @@ def test_duplicate_tuned_keys_refused() -> None:
         raise AssertionError("expected duplicate refuse")
     except RuntimeError as exc:
         assert "duplicate" in str(exc).lower()
+
+
+def test_json_duplicate_keys_refused_via_object_pairs_hook() -> None:
+    import tempfile
+
+    from harness.tuned import discover_param_catalog, load_tuned_param_options
+
+    cat = discover_param_catalog()
+    td = pathlib.Path(tempfile.mkdtemp())
+    p = td / "dup.json"
+    p.write_text('{"Param_chi":100,"Param_chi":200}\n', encoding="utf-8")
+    try:
+        load_tuned_param_options(p, catalog=cat)
+        raise AssertionError("expected JSON duplicate-key refuse")
+    except RuntimeError as exc:
+        assert "duplicate" in str(exc).lower()
+
+
+def test_json_top_level_param_beside_params_wrapper_refused() -> None:
+    import tempfile
+
+    from harness.tuned import discover_param_catalog, load_tuned_param_options
+
+    cat = discover_param_catalog()
+    td = pathlib.Path(tempfile.mkdtemp())
+    p = td / "clash.json"
+    p.write_text(
+        '{"params": {"Param_chi": 351}, "Param_xi": 800}\n',
+        encoding="utf-8",
+    )
+    try:
+        load_tuned_param_options(p, catalog=cat)
+        raise AssertionError("expected refuse for Param_* beside params wrapper")
+    except RuntimeError as exc:
+        assert "params" in str(exc).lower() and "wrapper" in str(exc).lower()
 
 
 def test_live_uci_required_for_judging() -> None:
@@ -736,10 +866,12 @@ def test_sigma_requires_tuned_no_perturb() -> None:
     assert "--perturb-milli" not in flat
     assert "--tuned" in flat
     assert "--expected-harness-sha" in flat
+    assert "--allow-fastchess-sha-mismatch" in flat
     h5_parser = p._subparsers._group_actions[0].choices["run-h5"]
     h5_flat = [o for a in h5_parser._actions for o in a.option_strings]
     assert "--tuned" in h5_flat
     assert "--expected-harness-sha" in h5_flat
+    assert "--allow-fastchess-sha-mismatch" in h5_flat
     exp = p._subparsers._group_actions[0].choices["run-exploratory-nelo"]
     exp_flat = [o for a in exp._actions for o in a.option_strings]
     assert "--tuned" in exp_flat

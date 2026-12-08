@@ -19,9 +19,15 @@ See [`docs/research/harness-registration.md`](../../docs/research/harness-regist
 
 `--tuned` is **required** for `measure-sigma-pg`, `run-h5`, and
 `run-exploratory-nelo` (live Nabla `uci` Param_* catalog; integer milli only).
-σ/H5 also require `--expected-harness-sha` matching `HEAD`, a clean tree
-(ignoring harness output dirs), and fastchess **1.8.3**. A-vs-A′ requires
-`--param` and `--perturb-milli` with `|Δ|=1`.
+σ/H5 also require `--expected-harness-sha` matching `HEAD` and a clean tree:
+untracked files under harness output / bench-bin / target may be ignored, but
+any modified, staged, or deleted **tracked** file anywhere (including under
+`benchmarks/harness/`) is dirty and refuses σ/H5. Matches gate on fastchess
+version token exactly **1.8.3** and the SHA256 pinned in `hashes.lock.json`
+(default on for exploratory and A′ too; only `validate-determinism` / unit
+inject may opt out). `--allow-fastchess-sha-mismatch` is the documented
+override for a different-platform 1.8.3 build and is recorded in the result.
+A-vs-A′ requires `--param` and `--perturb-milli` with `|Δ|=1`.
 
 ## Primary (confirmatory + sigma)
 
