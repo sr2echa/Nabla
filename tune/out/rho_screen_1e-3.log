@@ -1,0 +1,10 @@
+START 2026-12-08T14:16:47Z
+fit init=tune/configs/v0_1_params.json hash=c3deee9880eb64dc k=0.56354966 rho=0.001 floors=true active=46 train_n=200000 grad_n=100000 fix={}
+  iter   1: train=0.17657356 val=0.17863461 wall_s=8.907 s/iter=8.907 iter_wall=8.907
+  iter   5: train=0.17524993 val=0.17719712 wall_s=42.553 s/iter=8.511 iter_wall=8.241
+  iter  10: train=0.17402025 val=0.17583441 wall_s=84.314 s/iter=8.431 iter_wall=8.204
+  iter  20: train=0.17335974 val=0.17505983 wall_s=166.464 s/iter=8.323 iter_wall=8.123
+  iter  30: train=0.17281630 val=0.17457423 wall_s=250.203 s/iter=8.340 iter_wall=9.111
+  iter  40: train=0.17258532 val=0.17435493 wall_s=334.178 s/iter=8.354 iter_wall=8.767
+wrote tune/out/rho_screen_1e-3.json
+EXIT:0 END:2026-12-08T14:22:23Z
