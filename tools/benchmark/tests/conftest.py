@@ -189,6 +189,9 @@ def pytest_configure(config: pytest.Config) -> None:
 def _session_forbid_real_pgn_store():
     """Any real-store resolution/touch fails the whole session."""
     yield
+    # Always record the touch count for the report (must be 0).
+    count_path = pathlib.Path("/tmp/nabla_store_touch_count.txt")
+    count_path.write_text(f"{len(_SESSION_VIOLATIONS)}\n", encoding="utf-8")
     if _SESSION_VIOLATIONS:
         pytest.exit(
             "session store guard: tests resolved/touched the registered path:\n  "

@@ -3469,6 +3469,9 @@ def test_env_store_override_ignored_by_real_cli(
 
     if not _unshare_available():
         pytest.skip("unshare -Urm unavailable; in-process preflight covers M3")
+    fc = ROOT / "tools" / "bench-bin" / "fastchess"
+    if not fc.is_file():
+        pytest.skip("pinned fastchess absent; in-process preflight covers M3")
 
     # Valid tuned file (UCI option line). Loaded only after preflight.
     tuned = tmp_path / "tuned.uci"
