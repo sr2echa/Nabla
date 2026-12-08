@@ -377,6 +377,9 @@ SPRT_STOPPED_REASONS = {
     "cap_exact_llr_accept_h1": "round cap; exact LLR at/above upper bound",
     "fastchess_sprt_accept_h0": "validated fastchess H0 stop before the cap",
     "fastchess_sprt_accept_h1": "validated fastchess H1 stop before the cap",
+    "sprt_accept_h0": "approx-LLR path: LLR at/below lower bound (ITP stop)",
+    "sprt_accept_h1": "approx-LLR path: LLR at/above upper bound (ITP stop)",
+    "sprt_continue": "approx-LLR path: LLR still in-band (not a stop)",
     "sigma_measurement_exempt_from_sprt_gate": "σ_pg spread run; SPRT gate exempt",
 }
 

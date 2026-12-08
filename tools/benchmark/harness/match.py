@@ -171,6 +171,27 @@ SPRT_LLR_DISAGREE_TOL = SPRT_FC_LLR_HALF_ULP + SPRT_ITP_ERROR  # 5.6e-3
 SPRT_DELTA_LLR_ERROR = "sprt_delta_llr_error"
 SPRT_STOP_VS_EXACT_ERROR = "sprt_stop_vs_exact_error"
 
+# Approx-LLR (ITP) stop labels: sprt_continue only when LLR is in-band.
+SPRT_APPROX_ACCEPT_H1 = "sprt_accept_h1"
+SPRT_APPROX_ACCEPT_H0 = "sprt_accept_h0"
+SPRT_APPROX_CONTINUE = "sprt_continue"
+
+
+def approx_llr_stopped_reason(
+    llr: float, lower_bound: float, upper_bound: float
+) -> str:
+    """Label a stop/continue from approximate LLR vs bounds (labelling only).
+
+    Used when the SPRT decision comes from the approx (ITP) LLR path.
+    ``sprt_continue`` is only for in-band LLR; past a bound is an accept stop.
+    Does not change bounds, the LLR formula, or thresholds.
+    """
+    if float(llr) >= float(upper_bound):
+        return SPRT_APPROX_ACCEPT_H1
+    if float(llr) <= float(lower_bound):
+        return SPRT_APPROX_ACCEPT_H0
+    return SPRT_APPROX_CONTINUE
+
 # Exact fastchess d7b47e8 stop line: fmt::format(
 #   "SPRT ({}) completed - {} was accepted", getElo(), H0|H1)
 _FC_SPRT_STOP_RE = re.compile(
@@ -413,7 +434,7 @@ def resolve_sprt_verdict(
         out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
         return out
 
-    # 3d: at the cap with no stop — exact LLR vs bounds only.
+    # 3d: at the cap with no stop — exact LLR vs bounds only (unchanged).
     if at_cap:
         out["confirmatory_cap"] = bool(confirmatory)
         if float(harness_llr) >= float(upper_bound):
@@ -427,6 +448,21 @@ def resolve_sprt_verdict(
         out["decision"] = "inconclusive"
         out["stopped_reason"] = "truncate_inconclusive"
         return out
+
+    # Approx-LLR stop: ITP LLR past a bound is an accept/reject stop, never
+    # labelled sprt_continue (that label is only for in-band approx LLR).
+    if fastchess_llr is not None and not _llr_is_nonfinite(fastchess_llr):
+        approx_reason = approx_llr_stopped_reason(
+            float(fastchess_llr), lower_bound, upper_bound
+        )
+        if approx_reason == SPRT_APPROX_ACCEPT_H1:
+            out["decision"] = "accept_h1"
+            out["stopped_reason"] = approx_reason
+            return out
+        if approx_reason == SPRT_APPROX_ACCEPT_H0:
+            out["decision"] = "accept_h0"
+            out["stopped_reason"] = approx_reason
+            return out
 
     # Silent sprt_continue before the cap is forbidden.
     out["decision"] = "invalid_run"

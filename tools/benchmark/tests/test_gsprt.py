@@ -2550,6 +2550,83 @@ def test_v33_32_compress_cull_verify_export_and_no_zst_delete() -> None:
             assert "export dir" in str(exc).lower() or "writable" in str(exc).lower()
 
 
+def test_approx_llr_stop_labelling() -> None:
+    """Approx-LLR stop: past bounds → accept labels; in-band → sprt_continue.
+
+    Exact-LLR path (cap_exact_llr_*) stays unchanged.
+    """
+    from harness.match import (
+        SPRT_APPROX_ACCEPT_H0,
+        SPRT_APPROX_ACCEPT_H1,
+        SPRT_APPROX_CONTINUE,
+        approx_llr_stopped_reason,
+        resolve_sprt_verdict,
+    )
+
+    lower = math.log(0.05 / (1.0 - 0.05))
+    upper = math.log((1.0 - 0.05) / 0.05)
+
+    assert approx_llr_stopped_reason(upper + 0.1, lower, upper) == SPRT_APPROX_ACCEPT_H1
+    assert approx_llr_stopped_reason(upper, lower, upper) == SPRT_APPROX_ACCEPT_H1
+    assert approx_llr_stopped_reason(lower - 0.1, lower, upper) == SPRT_APPROX_ACCEPT_H0
+    assert approx_llr_stopped_reason(lower, lower, upper) == SPRT_APPROX_ACCEPT_H0
+    assert approx_llr_stopped_reason(0.0, lower, upper) == SPRT_APPROX_CONTINUE
+    assert approx_llr_stopped_reason((lower + upper) / 2.0, lower, upper) == SPRT_APPROX_CONTINUE
+
+    # Resolve path: approx LLR past upper (no stop line) → upper stop, not continue.
+    # Keep harness LLR within tol of the approx value so ΔLLR does not fire first.
+    above = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=upper + 0.5,
+        harness_llr=upper + 0.5,
+        games=100,
+        max_games=20_000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert above["decision"] == "accept_h1"
+    assert above["stopped_reason"] == SPRT_APPROX_ACCEPT_H1
+    assert above["stopped_reason"] != SPRT_APPROX_CONTINUE
+
+    below = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=lower - 0.5,
+        harness_llr=lower - 0.5,
+        games=100,
+        max_games=20_000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert below["decision"] == "accept_h0"
+    assert below["stopped_reason"] == SPRT_APPROX_ACCEPT_H0
+
+    # In-band approx LLR before the cap is still the explicit ERROR (not a silent
+    # sprt_continue verdict); the helper itself returns sprt_continue for in-band.
+    assert approx_llr_stopped_reason(0.1, lower, upper) == SPRT_APPROX_CONTINUE
+
+    # Exact-LLR path at the cap unchanged.
+    exact_hi = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=None,
+        harness_llr=upper + 0.01,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert exact_hi["stopped_reason"] == "cap_exact_llr_accept_h1"
+    exact_lo = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=None,
+        harness_llr=lower - 0.01,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert exact_lo["stopped_reason"] == "cap_exact_llr_accept_h0"
+
+
 def test_v33_34_distinct_sprt_disagreement_reasons() -> None:
     """V33-34: ΔLLR and stop-vs-exact (check b) emit distinct stopped_reason."""
     from harness.match import (
