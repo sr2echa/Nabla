@@ -271,7 +271,7 @@ fn run_pipeline(
         println!("  evec#{i}: {}", comps.join(", "));
     }
 
-    let active: Vec<&str> = gauge.active.clone();
+    let mut active: Vec<&str> = gauge.active.clone();
     analytic_set.retain(|n| active.contains(n));
     println!(
         "active parameters: {} (analytic {})",
@@ -320,7 +320,7 @@ fn run_pipeline(
     println!("chosen rho={best_rho} (screen val MSE={best_screen:.8}); shipped fit");
 
     println!("=== shipped fit rho={best_rho} ===");
-    let shipped = adam::fit(
+    let mut shipped = adam::fit(
         train,
         val,
         grad_samples,
@@ -378,9 +378,6 @@ fn run_pipeline(
 
     // Hessian @ optimum (shipped): freeze new near-nulls / continue if negative.
     println!("=== Hessian @ optimum ===");
-    let mut shipped = shipped;
-    let mut active = active;
-    let mut analytic_set = analytic_set;
     let gauge_opt = hessian::gauge_fix(&train[..hess_n], &shipped.params, k, &active);
     println!("opt noise floor: {:.6e}", gauge_opt.noise_floor);
     println!(
@@ -399,7 +396,10 @@ fn run_pipeline(
             gauge_opt.negative_evals
         );
     }
-    println!("opt eigenvalues (ascending, {}):", gauge_opt.eigenvalues.len());
+    println!(
+        "opt eigenvalues (ascending, {}):",
+        gauge_opt.eigenvalues.len()
+    );
     for (i, e) in gauge_opt.eigenvalues.iter().enumerate() {
         println!("  λ_opt[{i:02}] = {e:.8e}");
     }
@@ -593,7 +593,7 @@ fn run_pipeline(
 }
 
 fn run_check_numerics(epd: &str, dump_path: &Path) {
-    use nabla_tune::loss::{mse, sqerrs_with_config, EVAL_L1};
+    use nabla_tune::loss::{EVAL_L1, mse, sqerrs_with_config};
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::io::Write;
@@ -633,7 +633,11 @@ fn run_check_numerics(epd: &str, dump_path: &Path) {
         "dump": dump_path.display().to_string(),
     });
     let meta_path = dump_path.with_extension("json");
-    fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap() + "\n").unwrap();
+    fs::write(
+        &meta_path,
+        serde_json::to_string_pretty(&meta).unwrap() + "\n",
+    )
+    .unwrap();
     println!("{}", serde_json::to_string_pretty(&meta).unwrap());
 }
 

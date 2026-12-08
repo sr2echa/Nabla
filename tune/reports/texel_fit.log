@@ -1,0 +1,306 @@
+loaded train=899984 val=50171 test=49845
+table: 46 tuned / 11 frozen; 21 A / 25 FD
+=== fit logistic scale k ===
+fitted logistic scale k = 0.56354966
+=== gradient_gate @ v0.1 on n=10000 ===
+gradient_gate: all 21 analytic knobs agree with FD (rel ≤ 1e-3)
+=== Hessian @ v0.1 on n=100000 ===
+noise floor: 1.398921e-4
+condition number before freeze: 5.892382e4
+condition number after freeze:  6.363691e2
+frozen by Hessian (6): ["omega_chk", "g_r", "g_b", "g_q", "m_q_eg", "chi"]
+negative eigenvalues (8): [-0.0377171996902105, -0.00442915322604646, -0.004299218432994734, -0.001631455110937632, -0.0003676987369793247, -0.0002668637716079957, -0.0002537479052974171, -0.00010314636394936726]
+eigenvalues (ascending, 46):
+  λ[00] = -3.77171997e-2
+  λ[01] = -4.42915323e-3
+  λ[02] = -4.29921843e-3
+  λ[03] = -1.63145511e-3
+  λ[04] = -3.67698737e-4
+  λ[05] = -2.66863772e-4
+  λ[06] = -2.53747905e-4
+  λ[07] = -1.03146364e-4
+  λ[08] = 1.28621299e-6
+  λ[09] = 3.12749737e-6
+  λ[10] = 5.12171197e-6
+  λ[11] = 3.20598600e-5
+  λ[12] = 7.68665368e-5
+  λ[13] = 1.55909925e-4
+  λ[14] = 2.15867328e-4
+  λ[15] = 3.50429360e-4
+  λ[16] = 3.87074976e-4
+  λ[17] = 4.42908758e-4
+  λ[18] = 5.38313562e-4
+  λ[19] = 6.48955733e-4
+  λ[20] = 7.06412149e-4
+  λ[21] = 8.06783597e-4
+  λ[22] = 9.80661053e-4
+  λ[23] = 1.15888320e-3
+  λ[24] = 1.20666364e-3
+  λ[25] = 1.42192365e-3
+  λ[26] = 1.44532275e-3
+  λ[27] = 1.78289569e-3
+  λ[28] = 1.87424743e-3
+  λ[29] = 2.22404006e-3
+  λ[30] = 2.28707717e-3
+  λ[31] = 2.52460128e-3
+  λ[32] = 2.89359490e-3
+  λ[33] = 3.01244248e-3
+  λ[34] = 3.65292150e-3
+  λ[35] = 4.35624654e-3
+  λ[36] = 4.74046905e-3
+  λ[37] = 4.96696051e-3
+  λ[38] = 5.74891217e-3
+  λ[39] = 6.04815658e-3
+  λ[40] = 7.68820054e-3
+  λ[41] = 9.43221553e-3
+  λ[42] = 9.99613239e-3
+  λ[43] = 1.34087704e-2
+  λ[44] = 3.27424684e-2
+  λ[45] = 7.57885772e-2
+report-only 50×50 eigenvalues (50): first/last = -3.773874e-2 / 7.579079e-2
+top components of smallest 5 eigenvectors:
+  evec#0: x_0:0.7185, g_0:-0.3990, xi:0.3479, gamma_q:-0.2356, sigma_b:-0.2105
+  evec#1: lambda:0.7317, w_0:-0.2588, x_0:-0.2421, alpha_q:-0.2397, alpha_r:-0.2287
+  evec#2: sigma_b:0.7250, gamma_q:0.3323, lambda:0.2974, xi:0.2842, x_0:0.2591
+  evec#3: nu_sh:-0.6442, xi:0.6155, x_0:-0.3508, sigma_b:-0.1944, alpha_p:-0.1144
+  evec#4: a_s:0.5930, g_b:0.5389, g_q:0.3958, g_n:0.3592, g_r:0.1900
+active parameters: 40 (analytic 18)
+Adam gradients on fixed train subsample n=100000
+MSE before: train=0.17800916 val=0.17900958 test=0.17781375
+=== rho screen rho=0.0001 on n=200000 (max 40 iters) ===
+  iter   1: train=0.17658733 val=0.17864771
+  iter  10: train=0.17414615 val=0.17595063
+  iter  20: train=0.17354673 val=0.17521567
+  iter  30: train=0.17297774 val=0.17469279
+  iter  40: train=0.17273186 val=0.17444147
+rho=0.0001: screen val MSE=0.17444147
+=== rho screen rho=0.001 on n=200000 (max 40 iters) ===
+  iter   1: train=0.17658733 val=0.17864771
+  iter  10: train=0.17414761 val=0.17595363
+  iter  20: train=0.17354707 val=0.17522775
+  iter  30: train=0.17306073 val=0.17479393
+  iter  40: train=0.17288118 val=0.17462587
+rho=0.001: screen val MSE=0.17462587
+chosen rho=0.0001 (screen val MSE=0.17444147); shipped fit
+=== shipped fit rho=0.0001 ===
+  iter   1: train=0.17766516 val=0.17864771
+  iter  10: train=0.17514070 val=0.17595063
+  iter  20: train=0.17447581 val=0.17521567
+  iter  30: train=0.17390431 val=0.17469279
+  iter  40: train=0.17365752 val=0.17444147
+  iter  50: train=0.17347035 val=0.17424251
+  iter  60: train=0.17334257 val=0.17413438
+  iter  70: train=0.17324206 val=0.17404705
+  iter  80: train=0.17315698 val=0.17396691
+  iter  90: train=0.17309138 val=0.17390753
+  iter 100: train=0.17303737 val=0.17385528
+  iter 110: train=0.17299122 val=0.17380964
+  iter 120: train=0.17295262 val=0.17377249
+  iter 130: train=0.17292104 val=0.17374454
+  iter 140: train=0.17289611 val=0.17372466
+  iter 150: train=0.17288359 val=0.17371446
+  iter 160: train=0.17286984 val=0.17370373
+  iter 170: train=0.17285726 val=0.17369364
+  iter 180: train=0.17284534 val=0.17368379
+  iter 190: train=0.17283322 val=0.17367375
+  iter 200: train=0.17282119 val=0.17366370
+  iter 210: train=0.17280934 val=0.17365379
+  iter 220: train=0.17279741 val=0.17364399
+  iter 230: train=0.17278545 val=0.17363415
+  iter 240: train=0.17277343 val=0.17362452
+  iter 250: train=0.17276136 val=0.17361499
+  iter 260: train=0.17274923 val=0.17360560
+  iter 270: train=0.17273706 val=0.17359633
+  iter 280: train=0.17272486 val=0.17358725
+  iter 290: train=0.17271268 val=0.17357839
+  iter 300: train=0.17270059 val=0.17356980
+shipped: best val MSE=0.17356980
+=== diagnostic fit rho=0 no floors (warm start, ≤100 it) ===
+  iter   1: train=0.17269046 val=0.17357024
+  iter  10: train=0.17264294 val=0.17357389
+  iter  20: train=0.17262215 val=0.17359127
+  early stop at iter 26 (patience 20)
+diagnostic: best val MSE=0.17356253
+=== chi=0 refit (warm start, ≤100 it) ===
+  iter   1: train=0.17287489 val=0.17375334
+  iter  10: train=0.17282409 val=0.17370232
+  iter  20: train=0.17279480 val=0.17370123
+  iter  30: train=0.17277167 val=0.17366224
+  iter  40: train=0.17276775 val=0.17365096
+  iter  50: train=0.17276517 val=0.17365492
+  iter  60: train=0.17276674 val=0.17366204
+  early stop at iter 65 (patience 20)
+chi=0 refit val MSE=0.17364545
+=== Hessian @ optimum ===
+opt noise floor: 4.873277e-2
+opt condition before/after: 8.558833e3 / 1.337044e1
+opt frozen by Hessian (35): ["w_c", "g_n", "a_s", "g_k", "d_max", "w_0", "m_q_mg", "gamma_q", "m_n_eg", "alpha_k", "eps_k", "mu_n", "eps_blk", "nu_sh", "h_max_mg", "u_bonus", "mu_b", "psi_d", "g_0", "lambda", "m_r_eg", "mu_r", "delta_tempo", "mu_q", "m_b_mg", "m_b_eg", "psi_i", "b_rho", "psi_b", "xi", "m_n_mg", "sigma_b", "alpha_p", "alpha_r", "m_r_mg"]
+opt negative eigenvalues (2): [-0.00011016474141190096, -4.347857862488611e-5]
+opt eigenvalues (ascending, 40):
+  λ_opt[00] = -1.10164741e-4
+  λ_opt[01] = -4.34785786e-5
+  λ_opt[02] = 7.99345446e-5
+  λ_opt[03] = 1.29215597e-4
+  λ_opt[04] = 1.88066666e-4
+  λ_opt[05] = 2.22957697e-4
+  λ_opt[06] = 2.59071794e-4
+  λ_opt[07] = 4.00733163e-4
+  λ_opt[08] = 5.59162124e-4
+  λ_opt[09] = 6.44793751e-4
+  λ_opt[10] = 8.23390963e-4
+  λ_opt[11] = 8.32825055e-4
+  λ_opt[12] = 8.74106520e-4
+  λ_opt[13] = 9.63692748e-4
+  λ_opt[14] = 1.23407788e-3
+  λ_opt[15] = 1.33225828e-3
+  λ_opt[16] = 1.36702505e-3
+  λ_opt[17] = 1.38367822e-3
+  λ_opt[18] = 1.48653488e-3
+  λ_opt[19] = 1.55509497e-3
+  λ_opt[20] = 1.78925531e-3
+  λ_opt[21] = 1.84773055e-3
+  λ_opt[22] = 2.46313219e-3
+  λ_opt[23] = 2.57458635e-3
+  λ_opt[24] = 4.34797621e-3
+  λ_opt[25] = 4.42341217e-3
+  λ_opt[26] = 6.02852535e-3
+  λ_opt[27] = 6.64239984e-3
+  λ_opt[28] = 1.06197031e-2
+  λ_opt[29] = 1.12305175e-2
+  λ_opt[30] = 1.27820403e-2
+  λ_opt[31] = 1.89322228e-2
+  λ_opt[32] = 3.00839538e-2
+  λ_opt[33] = 3.43492040e-2
+  λ_opt[34] = 3.91851047e-2
+  λ_opt[35] = 5.00875419e-2
+  λ_opt[36] = 5.41997753e-2
+  λ_opt[37] = 7.23240825e-2
+  λ_opt[38] = 9.49522695e-2
+  λ_opt[39] = 3.72125880e-1
+opt top components of smallest 5 eigenvectors:
+  evec_opt#0: w_c:0.4542, sigma_b:-0.4386, x_0:-0.3453, alpha_r:-0.2810, alpha_n:-0.2592
+  evec_opt#1: g_n:0.7845, a_s:0.6055, w_c:-0.0699, sigma_b:0.0503, x_0:0.0432
+  evec_opt#2: a_s:0.7900, g_n:-0.6127, g_k:0.0110, w_c:-0.0096, lambda:-0.0094
+  evec_opt#3: g_k:-0.7089, alpha_k:0.5883, d_max:0.3013, w_0:0.1819, mu_r:-0.0795
+  evec_opt#4: d_max:-0.6558, w_0:-0.4850, g_k:-0.3369, gamma_q:0.2486, w_c:0.2414
+=== post-optimum freeze/negative refit (≤100 it); new freezes=["w_c", "g_n", "a_s", "g_k", "d_max", "w_0", "m_q_mg", "gamma_q", "m_n_eg", "alpha_k", "eps_k", "mu_n", "eps_blk", "nu_sh", "h_max_mg", "u_bonus", "mu_b", "psi_d", "g_0", "lambda", "m_r_eg", "mu_r", "delta_tempo", "mu_q", "m_b_mg", "m_b_eg", "psi_i", "b_rho", "psi_b", "xi", "m_n_mg", "sigma_b", "alpha_p", "alpha_r", "m_r_mg"] ===
+  iter   1: train=0.17270429 val=0.17358137
+  iter  10: train=0.17270456 val=0.17357762
+  iter  20: train=0.17270532 val=0.17357990
+  early stop at iter 20 (patience 20)
+post-opt refit val MSE=0.17356980
+=== k refit at shipped params ===
+k before Stage A = 0.56354966; after = 0.54266312; Δk = -0.02088653
+diagnostic k = 0.54250189
+MSE after:  train=0.17267744 val=0.17353224 test=0.17266155
+per-term |contribution| std on val (before -> after):
+  mat    2.758401 -> 2.711813
+  flux   0.205259 -> 0.339293
+  terr   0.168955 -> 0.283985
+  ex     0.240562 -> 0.240562
+  king   0.274584 -> 0.932196
+  trop   0.049202 -> 0.066977
+  pawn   0.720887 -> 0.588054
+  conf   0.201167 -> 0.195001
+  tempo  0.099700 -> 0.011396
+decision suite: tune/data/suite_1k.epd
+=== collapse-guard (suite n=1000) ===
+=== collapse-guard trigger table (fit1) ===
+T-a king_phi: trip=false  Δloss_report_only=false  flips_L1_trip=false  flips_L2_trip=false
+T-b terr:     trip=false  Δloss_report_only=false  flips_L1_trip=false  flips_L2_trip=false
+T-c chi:      trip=true  report_only=false  mode="chi0_refit"
+T-sat:        trip=false  terr 0.0301->0.0003  king 0.7641->0.8587
+T-edge:       headline_hits=0 (report-only, does not STOP_SHIP)
+tripped=true
+=== collapse-guard trigger table (fit2) ===
+T-a king_phi: trip=false  Δloss_report_only=false  flips_L1_trip=false  flips_L2_trip=false
+T-b terr:     trip=false  Δloss_report_only=false  flips_L1_trip=false  flips_L2_trip=false
+T-c chi:      trip=false  report_only=true  mode="zeroed_report_only"
+T-sat:        trip=true  terr 0.0301->0.0000  king 0.7641->0.8722
+T-edge:       headline_hits=0 (report-only, does not STOP_SHIP)
+tripped=true
+STOP_SHIP=true
+rounded val MSE=0.17353249; material_ordering_ok=false
+// --- Rust diff for Params::default (tuned only; not auto-applied) ---
+// m_n_mg: 3.2 -> 2.6117017
+m_n_mg = 2.6117017, [2.5, 4],
+// m_n_eg: 3.2 -> 3.012749
+m_n_eg = 3.012749, [2.5, 4],
+// m_b_mg: 3.3 -> 3.1617057
+m_b_mg = 3.1617057, [2.5, 4],
+// m_b_eg: 3.4 -> 3.1027517
+m_b_eg = 3.1027517, [2.5, 4],
+// m_r_mg: 5 -> 4  // RANGE_BOUND
+m_r_mg = 4, [4, 6.5],
+// m_r_eg: 5.2 -> 5.115346
+m_r_eg = 5.115346, [4, 6.5],
+// m_q_mg: 9 -> 9.707004
+m_q_mg = 9.707004, [8, 11],
+// alpha_p: 1 -> 0.3091239
+alpha_p = 0.3091239, [0, 2],
+// alpha_n: 0.8 -> 0.5022068
+alpha_n = 0.5022068, [0, 2],
+// alpha_b: 0.8 -> 0.31711024
+alpha_b = 0.31711024, [0, 2],
+// alpha_r: 0.6 -> 0.49395093
+alpha_r = 0.49395093, [0, 2],
+// alpha_q: 0.4 -> 0.28619173
+alpha_q = 0.28619173, [0, 2],
+// alpha_k: 0.5 -> 0.86058474
+alpha_k = 0.86058474, [0, 2],
+// lambda: 0.12 -> 0.05058813
+lambda = 0.05058813, [0, 0.5],
+// mu_n: 0.04 -> 0.067790166
+mu_n = 0.067790166, [0, 0.1],
+// mu_b: 0.035 -> 0.05193173
+mu_b = 0.05193173, [0, 0.1],
+// mu_r: 0.025 -> 0.046350595
+mu_r = 0.046350595, [0, 0.1],
+// mu_q: 0.012 -> 0.016884161
+mu_q = 0.016884161, [0, 0.1],
+// w_0: 0.02 -> 0.0722813
+w_0 = 0.0722813, [0, 0.1],
+// w_c: 0.06 -> 0.06824729
+w_c = 0.06824729, [0, 0.2],
+// g_0: 0.6 -> 1.4330199
+g_0 = 1.4330199, [0, 4],
+// gamma_q: 0.5 -> 1.1257308
+gamma_q = 1.1257308, [0, 2],
+// x_0: 3 -> 1.7367039
+x_0 = 1.7367039, [0, 10],
+// sigma_b: 1 -> 1.1412394
+sigma_b = 1.1412394, [0.1, 4],
+// d_max: 3 -> 5.731488
+d_max = 5.731488, [0.5, 10],
+// xi: 0.8 -> 0.5041119
+xi = 0.5041119, [0, 3],
+// nu_sh: 0.5 -> 0.5186549
+nu_sh = 0.5186549, [0, 1],
+// g_n: 0.03 -> 0.048037786
+g_n = 0.048037786, [0, 0.2],
+// a_s: 2 -> 2.3807824
+a_s = 2.3807824, [0.5, 6],
+// g_k: 0.3 -> 0.40793982
+g_k = 0.40793982, [0, 1],
+// h_max_mg: 0.5 -> 0.3245767
+h_max_mg = 0.3245767, [0, 3],
+// h_max_eg: 1.5 -> 3  // RANGE_BOUND
+h_max_eg = 3, [0, 3],
+// b_rho: 0.6 -> 0.5618542
+b_rho = 0.5618542, [0, 1.5],
+// eps_blk: 0.3 -> 0.295422
+eps_blk = 0.295422, [0, 1],
+// u_bonus: 5 -> 1.675029
+u_bonus = 1.675029, [0, 8],
+// eps_k: 0.05 -> 0.11292994
+eps_k = 0.11292994, [0, 0.3],
+// psi_b: 0.05 -> 0  // RANGE_BOUND
+psi_b = 0, [0, 0.3],
+// psi_i: 0.15 -> 0.103004135
+psi_i = 0.103004135, [0, 0.5],
+// psi_d: 0.15 -> 0.23124552
+psi_d = 0.23124552, [0, 0.5],
+// delta_tempo: 0.1 -> 0.011430755
+delta_tempo = 0.011430755, [0, 0.3],
+// --- end diff ---
+wrote tune/out/params.json
