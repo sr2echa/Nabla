@@ -1,4 +1,4 @@
-"""L2′: redirect live harness dirs; T1: isolate PGN store from the real mount."""
+"""L2′: redirect live harness dirs; T1/M2: isolate PGN store from the real mount."""
 
 from __future__ import annotations
 
@@ -7,11 +7,33 @@ import pathlib
 
 import pytest
 
-# Hard-coded production paths — tests must never resolve or touch these.
-_REAL_PGN_EXPORT = pathlib.Path(
+# Hard-coded production path strings — tests must never resolve or touch these.
+# Compared as literal prefixes; the real mount is never stat'd or rglob'd.
+_REAL_PGN_EXPORT = (
     "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2/nabla/pgn"
 )
-_REAL_STORE_MOUNT = _REAL_PGN_EXPORT.parent.parent
+_REAL_STORE_MOUNT = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
+
+_SESSION_VIOLATIONS: list[str] = []
+
+
+def _is_real_store_path(path: object) -> bool:
+    text = str(path)
+    if text == _REAL_PGN_EXPORT or text == _REAL_STORE_MOUNT:
+        return True
+    return text.startswith(_REAL_STORE_MOUNT + os.sep)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_forbid_real_pgn_store():
+    """M2: any real-store resolution/touch fails the whole session."""
+    yield
+    if _SESSION_VIOLATIONS:
+        pytest.exit(
+            "session store guard: tests resolved/touched the registered path:\n  "
+            + "\n  ".join(_SESSION_VIOLATIONS),
+            returncode=1,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -42,40 +64,40 @@ def _redirect_harness_live_dirs(tmp_path: pathlib.Path, monkeypatch: pytest.Monk
 
 @pytest.fixture(autouse=True)
 def _isolate_registered_pgn_store(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    """T1 / PL A: every test uses a tmp store mount; touching the real path fails.
+    """T1/M1/M2: every test uses a tmp store; real path resolution fails the session.
 
-    Sets ``NABLA_PGN_STORE_ROOT_TEST`` (honoured only with inject=1) to a
-    per-test mount under ``tmp_path``. Monkeypatches resolvers so any attempt
-    to resolve the hard-coded registered store path raises.
+    Sets module-level ``_STORE_ROOT_OVERRIDE`` and ``DEFAULT_PGN_EXPORT_DIR`` via
+    monkeypatch (never env vars). Guards resolvers so any real registered path
+    string fails immediately and is recorded for the session finalizer.
     """
     import harness.match as match_mod
     import run_harness as rh
 
     mount = tmp_path / "pgn_store_mount"
     mount.mkdir()
-    monkeypatch.setenv(match_mod.HARNESS_TEST_INJECT_ENV, "1")
-    monkeypatch.setenv(match_mod.PGN_STORE_ROOT_TEST_ENV, str(mount))
-    # Clear any leftover export-dir override so resolve falls back to stand-in.
+    standin_pgn = mount / "nabla" / "pgn"
+    # Module-level override only — production never reads env for the store root.
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", standin_pgn)
+    # Clear any leftover export-dir env so unregistered tests stay explicit.
     monkeypatch.delenv(match_mod.PGN_EXPORT_DIR_ENV, raising=False)
+    # Inject remains available for run_match(inject=…) — not a store override.
+    monkeypatch.setenv(match_mod.HARNESS_TEST_INJECT_ENV, "1")
 
-    real_pgn = str(_REAL_PGN_EXPORT)
-    real_mount = str(_REAL_STORE_MOUNT)
     standin = str(mount.resolve())
 
     def _forbid_real(path: pathlib.Path, via: str) -> None:
         text = str(pathlib.Path(path))
-        # Compare against the constant strings even when the path does not exist.
-        if text == real_pgn or text.startswith(real_mount + os.sep) or text == real_mount:
-            if not text.startswith(standin):
-                raise AssertionError(
-                    f"test touched registered store path via {via}: {path} "
-                    f"(set {match_mod.PGN_STORE_ROOT_TEST_ENV} to a tmp mount)"
-                )
+        if _is_real_store_path(text) and not text.startswith(standin):
+            msg = f"test touched registered store path via {via}: {path}"
+            _SESSION_VIOLATIONS.append(msg)
+            raise AssertionError(msg)
 
     orig_root = match_mod.registered_pgn_store_root
     orig_mount = match_mod.registered_store_mount
     orig_resolve = match_mod.resolve_pgn_export_dir
     orig_ensure = match_mod.ensure_pgn_export_ready
+    orig_compress = match_mod.compress_cull
 
     def guarded_root() -> pathlib.Path:
         root = orig_root()
@@ -87,9 +109,10 @@ def _isolate_registered_pgn_store(tmp_path: pathlib.Path, monkeypatch: pytest.Mo
         _forbid_real(m, "registered_store_mount")
         return m
 
-    def guarded_resolve(override: pathlib.Path | None = None) -> pathlib.Path:
+    def guarded_resolve(override: pathlib.Path | None = None):
         dest = orig_resolve(override)
-        _forbid_real(dest, "resolve_pgn_export_dir")
+        if dest is not None:
+            _forbid_real(dest, "resolve_pgn_export_dir")
         return dest
 
     def guarded_ensure(*, registered: bool, export_dir: pathlib.Path | None = None):
@@ -97,19 +120,17 @@ def _isolate_registered_pgn_store(tmp_path: pathlib.Path, monkeypatch: pytest.Mo
         _forbid_real(dest, "ensure_pgn_export_ready")
         return dest
 
+    def guarded_compress(path, kind, **kwargs):  # noqa: ANN001, ANN003
+        meta = orig_compress(path, kind, **kwargs)
+        exported = meta.get("pgn_export") if meta else None
+        if exported:
+            _forbid_real(pathlib.Path(exported), "compress_cull.pgn_export")
+        return meta
+
     monkeypatch.setattr(match_mod, "registered_pgn_store_root", guarded_root)
     monkeypatch.setattr(match_mod, "registered_store_mount", guarded_mount)
     monkeypatch.setattr(match_mod, "resolve_pgn_export_dir", guarded_resolve)
     monkeypatch.setattr(match_mod, "ensure_pgn_export_ready", guarded_ensure)
+    monkeypatch.setattr(match_mod, "compress_cull", guarded_compress)
     monkeypatch.setattr(rh, "ensure_pgn_export_ready", guarded_ensure)
-
-    def _real_files() -> set[pathlib.Path]:
-        if not _REAL_STORE_MOUNT.exists():
-            return set()
-        return {p.resolve() for p in _REAL_STORE_MOUNT.rglob("*") if p.is_file()}
-
-    before = _real_files()
     yield
-    after = _real_files()
-    created = after - before
-    assert not created, f"tests created files on the real store mount: {created}"

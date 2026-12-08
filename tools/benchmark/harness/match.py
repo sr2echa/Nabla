@@ -58,36 +58,49 @@ DEFAULT_PGN_EXPORT_DIR = pathlib.Path(
 )
 PGN_EXPORT_DIR_ENV = "NABLA_PGN_EXPORT_DIR"
 BENCH_PHASE_ENV = "NABLA_BENCH_PHASE"
-# Test-only store-root stand-in. Honoured ONLY when NABLA_HARNESS_TEST_INJECT=1.
-# Production H5/σ (inject unset) always use DEFAULT_PGN_EXPORT_DIR.
-PGN_STORE_ROOT_TEST_ENV = "NABLA_PGN_STORE_ROOT_TEST"
+# Inject gate for run_match(inject=…) only — never a store-path override.
 HARNESS_TEST_INJECT_ENV = "NABLA_HARNESS_TEST_INJECT"
+# Test-only mount stand-in. NEVER read from the environment. Conftest sets this
+# via monkeypatch.setattr(match, "_STORE_ROOT_OVERRIDE", mount). Production
+# always leaves it None so registered exports use DEFAULT_PGN_EXPORT_DIR only.
+_STORE_ROOT_OVERRIDE: pathlib.Path | None = None
 GIT_TRACKED_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
 
 
 def registered_pgn_store_root() -> pathlib.Path:
-    """Registered PGN export directory (``…/nabla/pgn``).
+    """Effective PGN store root (``…/nabla/pgn``).
 
-    Production paths (``NABLA_HARNESS_TEST_INJECT`` unset): always the
-    ``DEFAULT_PGN_EXPORT_DIR`` constant — the test override is ignored.
-    Test-only: with inject=1 and ``NABLA_PGN_STORE_ROOT_TEST`` set to a stand-in
-    *mount*, return ``<mount>/nabla/pgn`` so the suite never touches the real
-    evidence store.
+    When ``_STORE_ROOT_OVERRIDE`` is set (tests only), returns
+    ``<override>/nabla/pgn``. Otherwise the registered constant
+    ``DEFAULT_PGN_EXPORT_DIR``. Registered export paths must still use
+    ``DEFAULT_PGN_EXPORT_DIR`` directly — see ``ensure_pgn_export_ready``.
     """
-    if os.environ.get(HARNESS_TEST_INJECT_ENV) == "1":
-        override = os.environ.get(PGN_STORE_ROOT_TEST_ENV)
-        if override is not None and str(override).strip() != "":
-            return pathlib.Path(override) / "nabla" / "pgn"
+    if _STORE_ROOT_OVERRIDE is not None:
+        return pathlib.Path(_STORE_ROOT_OVERRIDE) / "nabla" / "pgn"
     return DEFAULT_PGN_EXPORT_DIR
 
 
-def resolve_pgn_export_dir(override: pathlib.Path | None = None) -> pathlib.Path:
+def registered_store_mount() -> pathlib.Path:
+    """Store mount (``…/store-ea8ab544-…``); ``nabla/pgn`` may be created under it."""
+    if _STORE_ROOT_OVERRIDE is not None:
+        return pathlib.Path(_STORE_ROOT_OVERRIDE)
+    return DEFAULT_PGN_EXPORT_DIR.parent.parent
+
+
+def resolve_pgn_export_dir(
+    override: pathlib.Path | None = None,
+) -> pathlib.Path | None:
+    """Explicit export dir from arg or ``NABLA_PGN_EXPORT_DIR``.
+
+    Does **not** fall back to the registered store (F5): unregistered phase-3
+    runs need an explicit dir; registered runs use ``DEFAULT_PGN_EXPORT_DIR``.
+    """
     if override is not None:
         return pathlib.Path(override)
     env = os.environ.get(PGN_EXPORT_DIR_ENV)
     if env:
         return pathlib.Path(env)
-    return registered_pgn_store_root()
+    return None
 
 
 def resolve_bench_phase(override: int | None = None) -> int | None:
@@ -99,14 +112,22 @@ def resolve_bench_phase(override: int | None = None) -> int | None:
     return int(raw)
 
 
-def pgn_export_dir_under_store(path: pathlib.Path) -> bool:
-    """True when ``path`` resolves to the registered store dir or a subdir."""
-    store = registered_pgn_store_root().resolve()
+def _path_is_under(path: pathlib.Path, root: pathlib.Path) -> bool:
+    """True when ``path`` is ``root`` or a subpath (no symlink follow)."""
+    path_abs = path.expanduser().absolute()
+    root_abs = root.expanduser().absolute()
+    if path_abs == root_abs:
+        return True
     try:
-        path.resolve().relative_to(store)
+        path_abs.relative_to(root_abs)
         return True
     except ValueError:
         return False
+
+
+def pgn_export_dir_under_store(path: pathlib.Path) -> bool:
+    """True when ``path`` is under the *registered constant* (not the override)."""
+    return _path_is_under(path, DEFAULT_PGN_EXPORT_DIR)
 
 
 def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
@@ -117,13 +138,28 @@ def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
     return f"{safe_tag}_{ts}_{sha}"
 
 
-def registered_store_mount() -> pathlib.Path:
-    """Store mount that must exist (…/store-ea8ab544-…); ``nabla/pgn`` may be created."""
-    if os.environ.get(HARNESS_TEST_INJECT_ENV) == "1":
-        override = os.environ.get(PGN_STORE_ROOT_TEST_ENV)
-        if override is not None and str(override).strip() != "":
-            return pathlib.Path(override)
-    return DEFAULT_PGN_EXPORT_DIR.parent.parent
+def refuse_symlink_export_components(
+    mount: pathlib.Path, dest: pathlib.Path
+) -> None:
+    """F3: refuse if any path component from ``mount`` down to ``dest`` is a symlink.
+
+    Uses ``Path.is_symlink()`` / ``lstat`` — never ``resolve()``.
+    """
+    mount = pathlib.Path(mount)
+    dest = pathlib.Path(dest)
+    try:
+        rel = dest.expanduser().absolute().relative_to(mount.expanduser().absolute())
+    except ValueError as exc:
+        raise RuntimeError(
+            f"export dir {dest} is not under store mount {mount}"
+        ) from exc
+    cur = mount
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise RuntimeError(
+                f"refuse symlink in pgn export path component: {cur}"
+            )
 
 
 def ensure_pgn_export_ready(
@@ -133,29 +169,63 @@ def ensure_pgn_export_ready(
 ) -> pathlib.Path:
     """Pre-flight export dir for phase-3+ runs.
 
-    The store *mount* (``registered_store_mount()``) must exist and be writable —
-    that is a hard failure. A missing ``nabla/pgn`` under it is fine: this
-    creates it with ``mkdir -p``. Registered runs must still resolve under the
-    registered pgn root.
+    Registered (H5/σ): always the ``DEFAULT_PGN_EXPORT_DIR`` constant — the
+    test ``_STORE_ROOT_OVERRIDE``, ``NABLA_PGN_EXPORT_DIR``, and any other root
+    are refused. Missing store *mount* is a hard failure; missing ``nabla/pgn``
+    under an OK mount is created with ``mkdir -p``. Symlinked components from
+    the mount down to the export dir are refused (F3).
+
+    Unregistered: requires an explicit existing ``export_dir`` (arg); no
+    ``mkdir -p`` (F5/F6). Does not default to the registered store.
     """
-    mount = registered_store_mount()
-    if (not mount.is_dir()) or (not os.access(mount, os.W_OK)):
+    if registered:
+        # Always the registered constant — ignore override / env / foreign dirs.
+        store = DEFAULT_PGN_EXPORT_DIR
+        mount = store.parent.parent
+        dest = pathlib.Path(export_dir) if export_dir is not None else store
+        if not _path_is_under(dest, store):
+            raise RuntimeError(
+                "registered run (H5/σ) pgn export dir must resolve under "
+                f"{store}; got {dest} "
+                "(non-registered runs cannot count for H5 or σ)"
+            )
+        if (not mount.is_dir()) or (not os.access(mount, os.W_OK)):
+            raise RuntimeError(
+                f"registered store mount missing or not writable: {mount}"
+            )
+        refuse_symlink_export_components(mount, dest)
+        # Missing pgn/ under an OK mount is not a failure — create it.
+        dest.mkdir(parents=True, exist_ok=True)
+        if not os.access(dest, os.W_OK):
+            raise RuntimeError(f"pgn export dir not writable after mkdir: {dest}")
+        return dest.absolute()
+
+    # Unregistered: explicit dir required; must already exist (F5/F6).
+    dest = pathlib.Path(export_dir) if export_dir is not None else None
+    if dest is None:
+        dest = resolve_pgn_export_dir(None)
+    if dest is None:
         raise RuntimeError(
-            f"registered store mount missing or not writable: {mount}"
+            "unregistered phase-3+ export requires an explicit export dir "
+            f"(set {PGN_EXPORT_DIR_ENV} or pass export_dir); "
+            "refusing implicit registered store"
         )
-    dest = resolve_pgn_export_dir(export_dir)
-    store = registered_pgn_store_root()
-    if registered and not pgn_export_dir_under_store(dest):
+    if not dest.is_dir():
         raise RuntimeError(
-            "registered run (H5/σ) pgn export dir must resolve under "
-            f"{store}; got {dest} "
-            "(non-registered runs cannot count for H5 or σ)"
+            f"unregistered export dir must already exist (no mkdir -p): {dest}"
         )
-    # Missing pgn/ under an OK mount is not a failure — create it.
-    dest.mkdir(parents=True, exist_ok=True)
     if not os.access(dest, os.W_OK):
-        raise RuntimeError(f"pgn export dir not writable after mkdir: {dest}")
-    return dest.resolve()
+        raise RuntimeError(f"pgn export dir not writable: {dest}")
+    # Still refuse when the explicit dir sits under the registered mount via a
+    # symlink component (F3), if it is under that mount at all.
+    mount = DEFAULT_PGN_EXPORT_DIR.parent.parent
+    try:
+        dest.expanduser().absolute().relative_to(mount.expanduser().absolute())
+    except ValueError:
+        pass
+    else:
+        refuse_symlink_export_components(mount, dest)
+    return dest.absolute()
 
 
 def force_bench_phase_export(phase: int = 3) -> None:
@@ -232,12 +302,15 @@ def compress_cull(
         meta["raw_deleted"] = True
 
     # Phase-3+: export verified PGN zst only (L5: never export a failed verify).
+    # F5: registered=True or an explicit export_dir required — no implicit store.
     eff_phase = resolve_bench_phase(phase)
     if kind == "pgn" and eff_phase is not None and eff_phase >= 3:
         if not verified:
             meta["pgn_export_skipped"] = "zst_verify_failed"
         elif not allow_export:
             meta["pgn_export_skipped"] = "export_refused_nonreal_run"
+        elif not require_registered_store and export_dir is None:
+            meta["pgn_export_skipped"] = "export_dir_not_configured"
         else:
             dest_dir = ensure_pgn_export_ready(
                 registered=bool(require_registered_store),
@@ -1055,6 +1128,7 @@ def run_match(
     write_summary_json: bool = True,
     inject: dict[str, Any] | None = None,
     registered: bool = False,
+    run_started_at: str | None = None,
 ) -> dict[str, Any]:
     """Run a primary-track match.
 
@@ -1063,20 +1137,25 @@ def run_match(
     ``info string error``, tuned==baseline hash, expected-hash mismatch) or
     post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
 
-    ``registered=True`` (H5 / σ) forces export under the registered store path.
-    Non-registered runs cannot count for H5 or σ.
+    ``registered=True`` (H5 / σ) forces export under the registered store path
+    (``DEFAULT_PGN_EXPORT_DIR``). Non-registered runs cannot count for H5 or σ
+    and need an explicit export dir for phase-3+ (F5).
 
     ``write_summary_json=False`` skips writing ``<tag>.json`` / ``.INVALID.json``
     (σ uses this so the spread check can run before any usable JSON is written).
 
     ``inject`` is test-only and requires ``NABLA_HARNESS_TEST_INJECT=1``.
     ``require_param_hash_divergence`` defaults True; determinism must pass False.
+    ``run_started_at`` is an opaque token (ISO timestamp) written into the
+    result so wrappers can match this run's INVALID before annotating (F4).
     """
     inject_used = inject is not None
-    if inject_used and os.environ.get("NABLA_HARNESS_TEST_INJECT") != "1":
+    if inject_used and os.environ.get(HARNESS_TEST_INJECT_ENV) != "1":
         raise RuntimeError(
             "run_match inject=… is test-only; set NABLA_HARNESS_TEST_INJECT=1"
         )
+    if run_started_at is None:
+        run_started_at = datetime.now(timezone.utc).isoformat()
     # F2: refuse before any H5 gate so the label cannot sneak into confirmatory.
     if confirmatory and label == "sigma_pg":
         raise RuntimeError(
@@ -1468,8 +1547,13 @@ def run_match(
     # Compress/cull AFTER post_run_validate so forfeits are never skipped when
     # the raw PGN is deleted. Cull also runs for inject when a PGN was written
     # (tests must cover forfeit+cull). Phase-3+ export uses a unique run-id.
+    # F5: registered → constant store; else only an explicit NABLA_PGN_EXPORT_DIR.
     _phase = resolve_bench_phase()
-    _export_dir = resolve_pgn_export_dir()
+    _export_dir: pathlib.Path | None
+    if registered:
+        _export_dir = DEFAULT_PGN_EXPORT_DIR
+    else:
+        _export_dir = resolve_pgn_export_dir(None)
     export_run_id = make_pgn_export_run_id(tag, binary_hash)
     refuse_export = export_refused_nonreal_reason(
         inject_used=inject_used,
@@ -1571,6 +1655,7 @@ def run_match(
         "label": label,
         "confirmatory": confirmatory,
         "registered": bool(registered),
+        "run_started_at": run_started_at,
         "engine_a": eng_a.name,
         "engine_b": eng_b.name,
         "engine_a_options": eng_a.options,

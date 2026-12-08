@@ -3082,8 +3082,9 @@ def test_m3_cmd_run_h5_preflight_and_export_exception_invalid(
     """M3: preflight fails before run_match; post-match export exception → INVALID."""
     import argparse
 
+    import harness.match as match_mod
     import run_harness as rh
-    from harness.match import BENCH_PHASE_ENV, PGN_STORE_ROOT_TEST_ENV
+    from harness.match import BENCH_PHASE_ENV
 
     run_match_calls: list[dict] = []
 
@@ -3127,9 +3128,13 @@ def test_m3_cmd_run_h5_preflight_and_export_exception_invalid(
     monkeypatch.setattr(rh, "_ensure_shuffles", lambda: None)
     monkeypatch.delenv(BENCH_PHASE_ENV, raising=False)
 
-    # (a) nonexistent store mount → preflight fail; run_match never called.
+    # (a) nonexistent store mount → preflight fail; run_match never called;
+    # M1: no INVALID written (must not mutate prior outcomes).
     missing_mount = tmp_path / "missing_store_mount"
-    monkeypatch.setenv(PGN_STORE_ROOT_TEST_ENV, str(missing_mount))
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
+    monkeypatch.setattr(
+        match_mod, "DEFAULT_PGN_EXPORT_DIR", missing_mount / "nabla" / "pgn"
+    )
     ns = argparse.Namespace(
         tuned=pathlib.Path("/tmp/fake_tuned.uci"),
         expected_harness_sha="abc",
@@ -3142,16 +3147,15 @@ def test_m3_cmd_run_h5_preflight_and_export_exception_invalid(
         assert exc.code == 1
     assert run_match_calls == [], "preflight must run before run_match"
     inv = rh.RUN_DIR / "h5_confirmatory.INVALID.json"
-    assert inv.is_file()
-    payload = json.loads(inv.read_text(encoding="utf-8"))
-    assert payload.get("invalid") is True
-    reason = str(payload.get("invalid_reason") or "").lower()
-    assert "preflight" in reason or "mount" in reason or "writable" in reason
+    assert not inv.is_file(), "preflight must not write INVALID"
 
     # (b) good mount; run_match raises → INVALID with exception type/message.
     good_mount = tmp_path / "good_store_mount"
     good_mount.mkdir()
-    monkeypatch.setenv(PGN_STORE_ROOT_TEST_ENV, str(good_mount))
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", good_mount)
+    monkeypatch.setattr(
+        match_mod, "DEFAULT_PGN_EXPORT_DIR", good_mount / "nabla" / "pgn"
+    )
     run_match_calls.clear()
 
     def raising_run_match(**kwargs):  # noqa: ANN003
@@ -3177,13 +3181,14 @@ def test_m2_registered_export_dir_and_forced_phase3(
 ) -> None:
     """M2: refuse non-store export; missing --bench-phase still forces phase 3."""
     import argparse
-    import subprocess as sp
 
+    import harness.match as match_mod
     import run_harness as rh
     from harness.match import (
         BENCH_PHASE_ENV,
         PGN_EXPORT_DIR_ENV,
         compress_cull,
+        ensure_pgn_export_ready,
         resolve_bench_phase,
     )
 
@@ -3192,79 +3197,30 @@ def test_m2_registered_export_dir_and_forced_phase3(
     monkeypatch.setenv(PGN_EXPORT_DIR_ENV, str(outside))
     monkeypatch.delenv(BENCH_PHASE_ENV, raising=False)
 
-    run_match_calls: list[int] = []
+    # Registered preflight ignores NABLA_PGN_EXPORT_DIR and uses the constant.
+    got = ensure_pgn_export_ready(registered=True)
+    assert got == match_mod.DEFAULT_PGN_EXPORT_DIR.absolute()
+    assert "outside_export" not in str(got)
 
-    def never_run_match(**kwargs):  # noqa: ANN003
-        run_match_calls.append(1)
-        raise AssertionError("run_match must not run when export dir is outside store")
-
-    monkeypatch.setattr(rh, "run_match", never_run_match)
-    monkeypatch.setattr(
-        rh,
-        "_require_clean_pinned_tree",
-        lambda _sha: {
-            "harness_commit_sha": "abc",
-            "harness_tree_dirty": False,
-            "harness_dirty_paths_sample": [],
-            "harness_commit_expected_pin": "abc",
-            "harness_commit_matches_pin": True,
-        },
-    )
-    monkeypatch.setattr(
-        rh,
-        "require_fastchess_183",
-        lambda **_k: {"fastchess_version": "1.8.3", "fastchess_sha256_ok": True},
-    )
-    monkeypatch.setattr(rh, "_load_tuned_validated", lambda _p: {"Param_mu_n": 41})
-    monkeypatch.setattr(rh, "_ensure_shuffles", lambda: None)
-    monkeypatch.setattr(rh, "_param_hash", lambda: "baselinehash")
-    monkeypatch.setattr(rh, "param_hash_for_options", lambda *_a, **_k: "tunedhash")
-    monkeypatch.setattr(
-        rh,
-        "require_h5_ready",
-        lambda: {
-            "param_hash": "tunedhash",
-            "game_screened_builds_k": 1,
-            "commit": "abc",
-            "tuned_uci_path": "/tmp/fake_tuned.uci",
-            "selection_rule": "test",
-            "selection_rule_declared_before_first_fit": True,
-            "f1_or_tsat_trip_blocks_h5": False,
-        },
-    )
-
+    # Explicit outside dir with require_registered_store is refused.
+    probe_bad = tmp_path / "bad.pgn"
+    probe_bad.write_text('[Event "m2"]\n\n1. e4 e5 *\n', encoding="utf-8")
     try:
-        rh.cmd_measure_sigma_pg(
-            argparse.Namespace(
-                tuned=pathlib.Path("/tmp/fake_tuned.uci"),
-                expected_harness_sha="abc",
-                level=1,
-            )
+        compress_cull(
+            probe_bad,
+            "pgn",
+            run_id="m2_outside",
+            phase=3,
+            export_dir=outside,
+            require_registered_store=True,
         )
-        raise AssertionError("expected SystemExit for σ non-store export dir")
-    except SystemExit as exc:
-        assert exc.code == 1
-    assert run_match_calls == []
-    sig_inv = rh.RUN_DIR / "sigma_pg_L1.INVALID.json"
-    assert sig_inv.is_file()
-    sig_reason = str(json.loads(sig_inv.read_text()).get("invalid_reason", "")).lower()
-    assert "store" in sig_reason or "registered" in sig_reason
-
-    try:
-        rh.cmd_run_h5(
-            argparse.Namespace(
-                tuned=pathlib.Path("/tmp/fake_tuned.uci"),
-                expected_harness_sha="abc",
-                rounds=None,
-            )
-        )
-        raise AssertionError("expected SystemExit for H5 non-store export dir")
-    except SystemExit as exc:
-        assert exc.code == 1
-    assert run_match_calls == []
+        raise AssertionError("expected refuse outside registered export")
+    except RuntimeError as exc:
+        assert "store" in str(exc).lower() or "registered" in str(exc).lower()
 
     monkeypatch.delenv(PGN_EXPORT_DIR_ENV, raising=False)
     monkeypatch.delenv(BENCH_PHASE_ENV, raising=False)
+    run_match_calls: list[int] = []
     exported: dict[str, str] = {}
 
     def phase_forcing_run_match(**kwargs):  # noqa: ANN003
@@ -3304,6 +3260,26 @@ def test_m2_registered_export_dir_and_forced_phase3(
     monkeypatch.setattr(rh, "run_match", phase_forcing_run_match)
     monkeypatch.setattr(
         rh,
+        "_require_clean_pinned_tree",
+        lambda _sha: {
+            "harness_commit_sha": "abc",
+            "harness_tree_dirty": False,
+            "harness_dirty_paths_sample": [],
+            "harness_commit_expected_pin": "abc",
+            "harness_commit_matches_pin": True,
+        },
+    )
+    monkeypatch.setattr(
+        rh,
+        "require_fastchess_183",
+        lambda **_k: {"fastchess_version": "1.8.3", "fastchess_sha256_ok": True},
+    )
+    monkeypatch.setattr(rh, "_load_tuned_validated", lambda _p: {"Param_mu_n": 41})
+    monkeypatch.setattr(rh, "_ensure_shuffles", lambda: None)
+    monkeypatch.setattr(rh, "_param_hash", lambda: "baselinehash")
+    monkeypatch.setattr(rh, "param_hash_for_options", lambda *_a, **_k: "tunedhash")
+    monkeypatch.setattr(
+        rh,
         "measure_move_diff_frac",
         lambda **_k: {"move_diff_frac": 0.1, "move_diff_n": 1, "move_diff_sample_n": 10},
     )
@@ -3312,6 +3288,8 @@ def test_m2_registered_export_dir_and_forced_phase3(
         "load_shuffle_lock",
         lambda: {"books": {"8moves_v3": {"shuffled_sha256": "0" * 64}}},
     )
+    import subprocess as sp
+
     monkeypatch.setattr(sp, "check_call", lambda *_a, **_k: 0)
     run_match_calls.clear()
     rh.cmd_measure_sigma_pg(
@@ -3426,44 +3404,64 @@ def test_zst_verify_failed_keeps_raw_and_invalidates_run(
             importlib.import_module("zstandard")
 
 
-def test_store_root_override_unset_equals_registered_constant(
-    monkeypatch,
+def test_env_store_override_ignored_by_real_cli(
+    tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """T1 guard: with override unset, store root equals the registered constant."""
-    import harness.match as match_mod
-    from harness.match import DEFAULT_PGN_EXPORT_DIR, PGN_STORE_ROOT_TEST_ENV
+    """M1: subprocess σ CLI ignores NABLA_PGN_STORE_ROOT_TEST / INJECT store redirect.
 
-    assert DEFAULT_PGN_EXPORT_DIR == pathlib.Path(
-        "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2/nabla/pgn"
+    Env vars must not redirect production exports. Exit non-zero, no usable:true,
+    and nothing written under the tmp mount from the env.
+    """
+    import subprocess
+
+    fake_mount = tmp_path / "env_override_mount"
+    fake_mount.mkdir()
+    fake_pgn = fake_mount / "nabla" / "pgn"
+    before = set(fake_mount.rglob("*"))
+    env = os.environ.copy()
+    env["NABLA_HARNESS_TEST_INJECT"] = "1"
+    env["NABLA_PGN_STORE_ROOT_TEST"] = str(fake_mount)
+    # Point at a nonexistent tuned so the CLI fails early without a live match.
+    tuned = tmp_path / "missing_tuned.uci"
+    cmd = [
+        sys.executable,
+        str(ROOT / "tools" / "benchmark" / "run_harness.py"),
+        "measure-sigma-pg",
+        "--tuned",
+        str(tuned),
+        "--expected-harness-sha",
+        "0" * 40,
+        "--level",
+        "1",
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    monkeypatch.delenv(PGN_STORE_ROOT_TEST_ENV, raising=False)
-
-    def _root() -> pathlib.Path:
-        # Mirror production resolver with inject=1 but override unset.
-        return DEFAULT_PGN_EXPORT_DIR
-
-    def _mount() -> pathlib.Path:
-        return DEFAULT_PGN_EXPORT_DIR.parent.parent
-
-    monkeypatch.setattr(match_mod, "registered_pgn_store_root", _root)
-    monkeypatch.setattr(match_mod, "registered_store_mount", _mount)
-    assert match_mod.registered_pgn_store_root() == DEFAULT_PGN_EXPORT_DIR
-    assert match_mod.registered_store_mount() == DEFAULT_PGN_EXPORT_DIR.parent.parent
+    assert proc.returncode != 0
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    assert "usable\": true" not in combined.lower().replace(" ", "")
+    assert '"usable": true' not in combined
+    after = set(fake_mount.rglob("*"))
+    assert after == before, f"env override mount gained files: {after - before}"
+    assert not fake_pgn.exists() or not any(fake_pgn.glob("*.pgn.zst"))
 
 
 def test_preflight_mkdir_pgn_under_mount_and_missing_mount(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
     """PL B: missing nabla/pgn is mkdir'd; missing store mount fails."""
-    from harness.match import (
-        PGN_STORE_ROOT_TEST_ENV,
-        ensure_pgn_export_ready,
-        registered_pgn_store_root,
-    )
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
 
-    # Missing mount → failure.
+    # Missing mount → failure (via DEFAULT constant, override cleared).
     missing = tmp_path / "no_mount"
-    monkeypatch.setenv(PGN_STORE_ROOT_TEST_ENV, str(missing))
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", missing / "nabla" / "pgn")
     try:
         ensure_pgn_export_ready(registered=True)
         raise AssertionError("expected missing mount to fail")
@@ -3473,13 +3471,95 @@ def test_preflight_mkdir_pgn_under_mount_and_missing_mount(
     # Mount exists, pgn/ absent → mkdir -p succeeds.
     mount = tmp_path / "ok_mount"
     mount.mkdir()
-    monkeypatch.setenv(PGN_STORE_ROOT_TEST_ENV, str(mount))
-    pgn_dir = registered_pgn_store_root()
-    assert not pgn_dir.exists()
+    standin = mount / "nabla" / "pgn"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", standin)
+    assert not standin.exists()
     got = ensure_pgn_export_ready(registered=True)
     assert got.is_dir()
-    assert got == pgn_dir.resolve()
+    assert got == standin.absolute()
     assert os.access(got, os.W_OK)
+
+
+def test_production_resolver_refuses_missing_mount(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """M2: production resolver (override unset) refuses a missing mount stand-in."""
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
+
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
+    monkeypatch.delenv("NABLA_PGN_STORE_ROOT_TEST", raising=False)
+    monkeypatch.delenv(match_mod.HARNESS_TEST_INJECT_ENV, raising=False)
+    fake = tmp_path / "absent_store" / "nabla" / "pgn"
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", fake)
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected missing mount refuse")
+    except RuntimeError as exc:
+        assert "mount" in str(exc).lower() or "writable" in str(exc).lower()
+
+
+def test_preflight_does_not_mutate_prior_usable(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """M1: preflight failure must not supersede a prior usable σ/H5 result."""
+    import argparse
+
+    import harness.match as match_mod
+    import run_harness as rh
+
+    prior = {
+        "usable": True,
+        "stand_in": False,
+        "sigma_pg": 0.5,
+        "marker": "prior-usable",
+    }
+    usable_path = rh.RUN_DIR / "sigma_pg_L1.json"
+    usable_path.write_text(json.dumps(prior, indent=2) + "\n", encoding="utf-8")
+    (rh.ART_DIR / "sigma_pg_L1").mkdir(parents=True, exist_ok=True)
+    (rh.ART_DIR / "sigma_pg_L1" / "sigma_pg_L1.json").write_text(
+        usable_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    missing = tmp_path / "no_mount_for_preflight"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
+    monkeypatch.setattr(
+        match_mod, "DEFAULT_PGN_EXPORT_DIR", missing / "nabla" / "pgn"
+    )
+    monkeypatch.setattr(
+        rh,
+        "_require_clean_pinned_tree",
+        lambda _sha: {
+            "harness_commit_sha": "abc",
+            "harness_tree_dirty": False,
+            "harness_dirty_paths_sample": [],
+            "harness_commit_expected_pin": "abc",
+            "harness_commit_matches_pin": True,
+        },
+    )
+    monkeypatch.setattr(
+        rh,
+        "require_fastchess_183",
+        lambda **_k: {"fastchess_version": "1.8.3", "fastchess_sha256_ok": True},
+    )
+    try:
+        rh.cmd_measure_sigma_pg(
+            argparse.Namespace(
+                tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+                expected_harness_sha="abc",
+                level=1,
+            )
+        )
+        raise AssertionError("expected SystemExit on preflight")
+    except SystemExit as exc:
+        assert exc.code == 1
+    assert usable_path.is_file()
+    kept = json.loads(usable_path.read_text(encoding="utf-8"))
+    assert kept.get("marker") == "prior-usable"
+    assert kept.get("usable") is True
+    assert not (rh.RUN_DIR / "sigma_pg_L1.INVALID.json").is_file()
+    assert not list(rh.RUN_DIR.glob("sigma_pg_L1.superseded-*.json"))
 
 
 def test_l3_pgn_game_count_mismatch() -> None:
@@ -3653,17 +3733,16 @@ def test_l2_h5_wrapper_keeps_existing_invalid(
 ) -> None:
     """L2: wrapper must not clobber a detailed INVALID already written by run_match."""
     import argparse
+    from datetime import datetime, timezone
 
     import run_harness as rh
-    from harness.match import PGN_STORE_ROOT_TEST_ENV
 
-    mount = tmp_path / "mount"
-    mount.mkdir()
-    monkeypatch.setenv(PGN_STORE_ROOT_TEST_ENV, str(mount))
+    run_started_at = datetime.now(timezone.utc).isoformat()
     detailed = {
         "usable": False,
         "invalid": True,
         "invalid_reason": "structural_fail",
+        "run_started_at": run_started_at,
         "gsprt": {"stopped_reason": "structural_fail", "ptnml": [0, 0, 1, 0, 0]},
         "structural": {"passed": False, "failures": ["x"]},
         "keys_marker": 48,
@@ -3676,6 +3755,10 @@ def test_l2_h5_wrapper_keeps_existing_invalid(
     )
 
     def raising(**kwargs):  # noqa: ANN003
+        # Mirror run_match writing THIS run's INVALID before raising.
+        payload = dict(detailed)
+        payload["run_started_at"] = kwargs.get("run_started_at", run_started_at)
+        inv.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         raise RuntimeError("post-match boom")
 
     monkeypatch.setattr(rh, "run_match", raising)
@@ -3728,6 +3811,206 @@ def test_l2_h5_wrapper_keeps_existing_invalid(
     assert kept.get("gsprt", {}).get("stopped_reason") == "structural_fail"
     assert kept.get("wrapper_exception_type") == "RuntimeError"
     assert "boom" in str(kept.get("wrapper_exception_message"))
+
+
+def test_f4_stale_invalid_not_annotated(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """F4: stale INVALID from an earlier run must not take the new run's reason."""
+    import argparse
+
+    import run_harness as rh
+
+    stale = {
+        "usable": False,
+        "invalid": True,
+        "invalid_reason": "stale_structural",
+        "run_started_at": "2000-01-01T00:00:00+00:00",
+        "keys_marker": "stale",
+    }
+    inv = rh.RUN_DIR / "h5_confirmatory.INVALID.json"
+    inv.write_text(json.dumps(stale, indent=2) + "\n", encoding="utf-8")
+    (rh.ART_DIR / "h5_confirmatory").mkdir(parents=True, exist_ok=True)
+    (rh.ART_DIR / "h5_confirmatory" / "h5_confirmatory.INVALID.json").write_text(
+        inv.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    def raising(**kwargs):  # noqa: ANN003
+        raise RuntimeError("fresh boom")
+
+    monkeypatch.setattr(rh, "run_match", raising)
+    monkeypatch.setattr(
+        rh,
+        "_require_clean_pinned_tree",
+        lambda _sha: {
+            "harness_commit_sha": "abc",
+            "harness_tree_dirty": False,
+            "harness_dirty_paths_sample": [],
+            "harness_commit_expected_pin": "abc",
+            "harness_commit_matches_pin": True,
+        },
+    )
+    monkeypatch.setattr(
+        rh,
+        "require_fastchess_183",
+        lambda **_k: {"fastchess_version": "1.8.3", "fastchess_sha256_ok": True},
+    )
+    monkeypatch.setattr(rh, "_load_tuned_validated", lambda _p: {"Param_mu_n": 41})
+    monkeypatch.setattr(rh, "_ensure_shuffles", lambda: None)
+    monkeypatch.setattr(rh, "_param_hash", lambda: "baselinehash")
+    monkeypatch.setattr(rh, "param_hash_for_options", lambda *_a, **_k: "tunedhash")
+    monkeypatch.setattr(
+        rh,
+        "require_h5_ready",
+        lambda: {
+            "param_hash": "tunedhash",
+            "game_screened_builds_k": 1,
+            "commit": "abc",
+            "tuned_uci_path": "/tmp/x",
+            "selection_rule": "t",
+            "selection_rule_declared_before_first_fit": True,
+            "f1_or_tsat_trip_blocks_h5": False,
+        },
+    )
+    try:
+        rh.cmd_run_h5(
+            argparse.Namespace(
+                tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+                expected_harness_sha="abc",
+                rounds=None,
+            )
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as exc:
+        assert exc.code == 1
+    fresh = json.loads(inv.read_text(encoding="utf-8"))
+    assert fresh.get("keys_marker") != "stale"
+    assert "fresh boom" in str(fresh.get("invalid_reason") or fresh.get("exception_message") or "")
+    assert fresh.get("wrapper_exception_type") is None
+    assert fresh.get("run_started_at") != stale["run_started_at"]
+
+
+def test_f3_refuse_symlink_export_components(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """F3: refuse when nabla or nabla/pgn is a symlink (lstat, not resolve)."""
+    import harness.match as match_mod
+    from harness.match import compress_cull, ensure_pgn_export_ready
+
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    real_nabla = tmp_path / "real_nabla"
+    real_nabla.mkdir()
+    (real_nabla / "pgn").mkdir()
+    # Symlinked nabla/
+    (mount / "nabla").symlink_to(real_nabla)
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", mount / "nabla" / "pgn")
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected refuse symlinked nabla")
+    except RuntimeError as exc:
+        assert "symlink" in str(exc).lower()
+
+    # Symlinked nabla/pgn
+    mount2 = tmp_path / "mount2"
+    mount2.mkdir()
+    (mount2 / "nabla").mkdir()
+    real_pgn = tmp_path / "real_pgn"
+    real_pgn.mkdir()
+    (mount2 / "nabla" / "pgn").symlink_to(real_pgn)
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount2)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", mount2 / "nabla" / "pgn")
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected refuse symlinked nabla/pgn")
+    except RuntimeError as exc:
+        assert "symlink" in str(exc).lower()
+
+    pgn = tmp_path / "sy.pgn"
+    pgn.write_text('[Event "t"]\n\n1. e4 *\n', encoding="utf-8")
+    try:
+        compress_cull(
+            pgn,
+            "pgn",
+            run_id="sy",
+            phase=3,
+            export_dir=None,
+            require_registered_store=True,
+        )
+        raise AssertionError("expected compress_cull to refuse symlink path")
+    except RuntimeError as exc:
+        assert "symlink" in str(exc).lower()
+
+
+def test_f5_unregistered_phase3_no_implicit_store_export(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """F5: unregistered phase-3 with no dir must not export to the store."""
+    from harness.match import (
+        BENCH_PHASE_ENV,
+        compress_cull,
+        registered_pgn_store_root,
+        resolve_pgn_export_dir,
+    )
+
+    monkeypatch.setenv(BENCH_PHASE_ENV, "3")
+    monkeypatch.delenv("NABLA_PGN_EXPORT_DIR", raising=False)
+    assert resolve_pgn_export_dir(None) is None
+
+    store = registered_pgn_store_root()
+    before = set(store.glob("*.pgn.zst")) if store.exists() else set()
+    pgn = tmp_path / "f5.pgn"
+    pgn.write_text('[Event "t"]\n\n1. e4 e5 *\n', encoding="utf-8")
+    meta = compress_cull(
+        pgn,
+        "pgn",
+        run_id="f5_no_dir",
+        phase=3,
+        export_dir=None,
+        require_registered_store=False,
+        allow_export=True,
+    )
+    assert meta.get("pgn_export") is None
+    assert meta.get("pgn_export_skipped") == "export_dir_not_configured"
+    after = set(store.glob("*.pgn.zst")) if store.exists() else set()
+    assert after == before
+
+
+def test_f6_unregistered_no_mkdir_p_export_dir(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """F6: unregistered runs require an existing export dir (no mkdir -p)."""
+    from harness.match import compress_cull, ensure_pgn_export_ready
+
+    missing = tmp_path / "no_such_export"
+    try:
+        ensure_pgn_export_ready(registered=False, export_dir=missing)
+        raise AssertionError("expected refuse missing unregistered export dir")
+    except RuntimeError as exc:
+        assert "exist" in str(exc).lower() or "mkdir" in str(exc).lower()
+    assert not missing.exists()
+
+    pgn = tmp_path / "u.pgn"
+    pgn.write_text('[Event "t"]\n\n1. e4 *\n', encoding="utf-8")
+    try:
+        compress_cull(
+            pgn,
+            "pgn",
+            run_id="u",
+            phase=3,
+            export_dir=missing,
+            require_registered_store=False,
+        )
+        raise AssertionError("expected compress_cull refuse missing dir")
+    except RuntimeError as exc:
+        assert "exist" in str(exc).lower() or "mkdir" in str(exc).lower()
+    assert not missing.exists()
+
+    existing = tmp_path / "ok_export"
+    existing.mkdir()
+    got = ensure_pgn_export_ready(registered=False, export_dir=existing)
+    assert got == existing.absolute()
 
 
 def test_recommend_rounds_nan_inf_fail_closed() -> None:

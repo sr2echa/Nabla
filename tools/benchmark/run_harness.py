@@ -13,6 +13,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
@@ -539,11 +540,13 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         print(f"σ refuse fastchess 1.8.3 SHA/version gate: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
     # M2/M3: phase-3 export mandatory; pre-flight registered store path.
+    # M1: preflight failure must not supersede/mutate a prior usable result —
+    # exit non-zero without writing INVALID.
     force_bench_phase_export(3)
     try:
         ensure_pgn_export_ready(registered=True)
     except RuntimeError as exc:
-        _write_sigma_invalid(f"sigma pgn export preflight: {exc}", extra={**ident, **fc_meta})
+        print(f"σ pgn export preflight failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
@@ -764,8 +767,13 @@ def _write_h5_invalid(reason: str, *, extra: dict | None = None) -> None:
     print(json.dumps(payload, indent=2))
 
 
-def _append_h5_wrapper_exception(exc: BaseException) -> bool:
-    """L2: if run_match already wrote INVALID, keep it and append exception info.
+def _append_h5_wrapper_exception(
+    exc: BaseException, *, run_started_at: str | None = None
+) -> bool:
+    """L2/F4: if THIS run already wrote INVALID, keep it and append exception info.
+
+    Matches ``run_started_at`` (or ``pgn.pgn_export_run_id``) so a stale INVALID
+    from an earlier run is not annotated — the caller writes a fresh record.
 
     Returns True when an existing INVALID was preserved (not overwritten).
     """
@@ -777,6 +785,12 @@ def _append_h5_wrapper_exception(exc: BaseException) -> bool:
     except (json.JSONDecodeError, OSError):
         return False
     if not isinstance(payload, dict):
+        return False
+    # F4: require this-run identity before annotating.
+    same_run = False
+    if run_started_at is not None and payload.get("run_started_at") == run_started_at:
+        same_run = True
+    if not same_run:
         return False
     payload["wrapper_exception_type"] = type(exc).__name__
     payload["wrapper_exception_message"] = str(exc)
@@ -803,14 +817,12 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
     tuned_opts = _load_tuned_validated(args.tuned)
     build = require_h5_ready()
     # M2/M3: phase-3 export mandatory; pre-flight after readiness gates.
+    # M1: preflight failure must not supersede/mutate a prior usable result.
     force_bench_phase_export(3)
     try:
         ensure_pgn_export_ready(registered=True)
     except RuntimeError as exc:
-        _write_h5_invalid(
-            f"h5 pgn export preflight: {exc}",
-            extra={**ident, **fc_meta},
-        )
+        print(f"H5 pgn export preflight failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     _ensure_shuffles()
     h = H5_SPRT
@@ -826,6 +838,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         )
     a = nabla_engine("Nabla-baseline-L1", 1)
     b = nabla_engine("Nabla-tuned-L1", 1, extra_options=tuned_opts)
+    run_started_at = datetime.now(timezone.utc).isoformat()
     try:
         r = run_match(
             tag="h5_confirmatory",
@@ -857,15 +870,17 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
             require_fastchess_183_gate=True,
             allow_fastchess_sha_mismatch=False,
             registered=True,
+            run_started_at=run_started_at,
         )
     except Exception as exc:
-        # L2: never clobber a detailed INVALID already written by run_match.
-        if not _append_h5_wrapper_exception(exc):
+        # L2/F4: annotate only when INVALID is from this run; else write fresh.
+        if not _append_h5_wrapper_exception(exc, run_started_at=run_started_at):
             _write_h5_invalid(
                 f"h5 export/validation exception: {type(exc).__name__}: {exc}",
                 extra={
                     **ident,
                     **fc_meta,
+                    "run_started_at": run_started_at,
                     "exception_type": type(exc).__name__,
                     "exception_message": str(exc),
                 },
