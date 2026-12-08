@@ -1,0 +1,44 @@
+FIT_START 2026-12-08T14:21:07+00:00
+fit init=tune/configs/v0_1_params.json hash=c3deee9880eb64dc k=0.56354966 rho=0.0001 floors=true active=46 train_n=200000 grad_n=100000 fix={}
+  iter   1: train=0.17657356 val=0.17863461 wall_s=16.681 s/iter=16.681
+  iter   2: train=0.17622915 val=0.17826244 wall_s=33.505 s/iter=16.752
+  iter   3: train=0.17589129 val=0.17789633 wall_s=50.329 s/iter=16.776
+  iter   4: train=0.17556346 val=0.17753976 wall_s=67.429 s/iter=16.857
+  iter   5: train=0.17524936 val=0.17719672 wall_s=83.985 s/iter=16.797
+  iter   6: train=0.17495262 val=0.17687143 wall_s=100.001 s/iter=16.667
+  iter   7: train=0.17467691 val=0.17656790 wall_s=115.705 s/iter=16.529
+  iter   8: train=0.17442637 val=0.17629036 wall_s=130.394 s/iter=16.299
+  iter   9: train=0.17420530 val=0.17604305 wall_s=142.125 s/iter=15.792
+  iter  10: train=0.17401753 val=0.17582995 wall_s=155.368 s/iter=15.537
+  iter  11: train=0.17386556 val=0.17565378 wall_s=163.598 s/iter=14.873
+  iter  12: train=0.17374971 val=0.17551530 wall_s=171.701 s/iter=14.308
+  iter  13: train=0.17366722 val=0.17541225 wall_s=179.834 s/iter=13.833
+  iter  14: train=0.17361185 val=0.17533895 wall_s=188.086 s/iter=13.435
+  iter  15: train=0.17357467 val=0.17528687 wall_s=196.375 s/iter=13.092
+  iter  16: train=0.17354483 val=0.17524574 wall_s=204.530 s/iter=12.783
+  iter  17: train=0.17351318 val=0.17520632 wall_s=212.827 s/iter=12.519
+  iter  18: train=0.17347304 val=0.17516132 wall_s=220.949 s/iter=12.275
+  iter  19: train=0.17342118 val=0.17510800 wall_s=229.048 s/iter=12.055
+  iter  20: train=0.17335760 val=0.17504545 wall_s=237.144 s/iter=11.857
+  iter  21: train=0.17328465 val=0.17497553 wall_s=245.250 s/iter=11.679
+  iter  22: train=0.17320604 val=0.17490146 wall_s=253.326 s/iter=11.515
+  iter  23: train=0.17312586 val=0.17482689 wall_s=261.451 s/iter=11.367
+  iter  24: train=0.17304790 val=0.17475516 wall_s=269.571 s/iter=11.232
+  iter  25: train=0.17297509 val=0.17468884 wall_s=277.686 s/iter=11.107
+  iter  26: train=0.17290937 val=0.17462952 wall_s=285.768 s/iter=10.991
+  iter  27: train=0.17285156 val=0.17457776 wall_s=294.157 s/iter=10.895
+  iter  28: train=0.17280157 val=0.17453322 wall_s=302.589 s/iter=10.807
+  iter  29: train=0.17275854 val=0.17449490 wall_s=310.649 s/iter=10.712
+  iter  30: train=0.17272118 val=0.17446138 wall_s=318.726 s/iter=10.624
+  iter  31: train=0.17268797 val=0.17443107 wall_s=326.859 s/iter=10.544
+  iter  32: train=0.17265741 val=0.17440248 wall_s=334.944 s/iter=10.467
+  iter  33: train=0.17262820 val=0.17437432 wall_s=342.987 s/iter=10.394
+  iter  34: train=0.17259935 val=0.17434565 wall_s=351.349 s/iter=10.334
+  iter  35: train=0.17257016 val=0.17431589 wall_s=359.516 s/iter=10.272
+  iter  36: train=0.17254032 val=0.17428483 wall_s=367.546 s/iter=10.210
+  iter  37: train=0.17250979 val=0.17425257 wall_s=375.621 s/iter=10.152
+  iter  38: train=0.17247876 val=0.17421945 wall_s=383.738 s/iter=10.098
+  iter  39: train=0.17244761 val=0.17418600 wall_s=391.784 s/iter=10.046
+  iter  40: train=0.17241680 val=0.17415281 wall_s=399.828 s/iter=9.996
+wrote tune/out/rho_screen_1e-4.json
+FIT_END 2026-12-08T14:27:48+00:00 exit=0
