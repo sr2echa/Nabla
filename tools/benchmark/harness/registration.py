@@ -313,9 +313,9 @@ SIGMA_PG = {
     "slice_end": BOOK_8MOVES_N,
     "excluded_from_h5_by_index": "openings 34201–34700",
     "h5_rounds_rule": (
-        "After σ_pg, raise H5 -rounds to ceil(p90/2) only upward, capped at "
-        f"{H5_MAX_ROUNDS}. If ceil(p90/2) > {H5_MAX_ROUNDS}, stop and report "
-        "to Project Lead (do not invade the σ_pg slice)."
+        "A3.2: rounds=min(34200, max(20000, ceil(1.10·corrected_p90_rounds(σ)))); "
+        "never lower. Stop and report to Project Lead if σ_pg≥0.65 or "
+        f"corrected_p90_rounds>{H5_MAX_ROUNDS} (do not invade the σ_pg slice)."
     ),
 }
 

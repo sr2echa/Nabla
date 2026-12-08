@@ -867,6 +867,16 @@ def test_sigma_zero_spread_is_invalid() -> None:
     assert stats2["sigma_pg"] > 0
 
 
+def _pytest_skip(reason: str) -> None:
+    """Raise pytest.skip when pytest is available; else raise SkipTest-like."""
+    try:
+        import pytest
+
+        pytest.skip(reason)
+    except ImportError:
+        raise RuntimeError(f"SKIP: {reason}") from None
+
+
 def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
     """σ dry path: regenerating book_disjoint must not dirty tracked files.
 
@@ -881,11 +891,9 @@ def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
     from harness.config import BOOK_8MOVES, BOOK_NOOB
 
     if not BOOK_8MOVES.is_file() or not BOOK_NOOB.is_file():
-        print(
-            "SKIP test_book_disjoint_regeneration_leaves_tracked_clean: "
+        _pytest_skip(
             "source books absent (fresh clone without tools/bench-bin books)"
         )
-        return
 
     before = subprocess.check_output(
         ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
@@ -996,7 +1004,14 @@ def test_a2_allowlist_accepts_selected_refuses_others() -> None:
 def test_a2_precheck_set_sha_and_gate_role() -> None:
     """M1/ADDITION 13: A′ gate is an active-perturbation check on the 1,500 set."""
     from harness.a2_allowlist import A2_GATE_ROLE, A2_POS_LIST_SHA256, A2_POS_N
+    from harness.config import BOOK_NOOB_SHUF, NABLA
     from harness.move_diff import load_a2_precheck_fens
+
+    if not BOOK_NOOB_SHUF.is_file() or not NABLA.is_file():
+        _pytest_skip(
+            "noob_3moves.epd.shuf or nabla binary absent "
+            "(fresh clone without tools/bench-bin books / target/release/nabla)"
+        )
 
     fens, digest = load_a2_precheck_fens()
     assert len(fens) == A2_POS_N == 1500
@@ -1834,35 +1849,603 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
 
 
 def test_sprt_forced_invalid_keeps_existing_error_reason() -> None:
-    """L1: do not relabel every SPRT INVALID as sprt_continue_before_cap_error."""
-    # Mirrors match.py post-resolve labeling: keep any existing *_error.
-    for existing in (
-        "sprt_llr_disagreement_error",
-        "sprt_llr_nonfinite_error",
-        "sprt_stop_at_cap_error",
-        "sprt_stop_conflict_error",
-        "sprt_continue_before_cap_error",
-    ):
-        stopped_reason = existing
-        sprt_force_invalid = True
-        post_ok = True
-        if sprt_force_invalid and post_ok:
-            if not str(stopped_reason).endswith("_error"):
-                stopped_reason = "sprt_continue_before_cap_error"
-        assert stopped_reason == existing
+    """L1: do not relabel every SPRT INVALID as sprt_continue_before_cap_error.
 
-    # True continue-below-cap (no prior *_error) still gets the continue label.
-    stopped_reason = "truncate_inconclusive"
-    if True and True:  # sprt_force_invalid and post_ok
-        if not str(stopped_reason).endswith("_error"):
-            stopped_reason = "sprt_continue_before_cap_error"
-    assert stopped_reason == "sprt_continue_before_cap_error"
+    Exercises the real run_match post-resolve path with stubbed inject output
+    (not an inline reimplementation of the if-statement).
+    """
+    import tempfile
 
-    # Source must not unconditionally overwrite.
-    src = (ROOT / "tools/benchmark/harness/match.py").read_text(encoding="utf-8")
-    assert "if not existing.endswith(\"_error\"):" in src or (
-        "if not existing.endswith('_error'):" in src
+    from harness.config import EngineConfig
+    from harness.match import run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text(
+        '[Event "o1"]\n[Result "*"]\n\n1. e4 e5 *\n\n'
+        '[Event "o2"]\n[Result "*"]\n\n1. d4 d5 *\n',
+        encoding="utf-8",
     )
+    # NaN LLR + stop conflict-free; force_invalid via nonfinite → sprt_llr_nonfinite_error.
+    # Label is not sigma_pg so the SPRT gate applies.
+    stdout = (
+        "Games: 2, Wins: 1, Losses: 1, Draws: 0, Points: 1.0 (50.00 %)\n"
+        "Ptnml(0-2): [0, 1, 0, 1, 0], WL/DD Ratio: 1.00\n"
+        "LLR: -nan (nan%) (-2.94, 2.94) [-1000.00, 1000.00]\n"
+        "Finished match\n"
+    )
+    eng_a = EngineConfig(name="Nabla-A", kind="nabla", options={"Level": 1})
+    eng_b = EngineConfig(name="Nabla-B", kind="nabla", options={"Level": 1})
+    log = "\n".join(
+        [
+            "0 Nabla-A <--- position startpos",
+            "0 Nabla-A <--- go nodes 1000000000",
+            _tel_line("Nabla-A", 1, "aaaaaaaaaaaaaaaa"),
+            "0 Nabla-A ---> bestmove e2e4",
+            "0 Nabla-B <--- position startpos moves e2e4",
+            "0 Nabla-B <--- go nodes 1000000000",
+            _tel_line("Nabla-B", 1, "bbbbbbbbbbbbbbbb"),
+            "0 Nabla-B ---> bestmove e7e5",
+        ]
+    )
+    r = run_match(
+        tag="l1_keep_error_reason",
+        eng_a=eng_a,
+        eng_b=eng_b,
+        level=1,
+        book=book,
+        seed=1,
+        rounds=1,
+        elo0=-1000,
+        elo1=1000,
+        alpha=0.05,
+        beta=0.05,
+        elo_model="normalized",
+        label="l1_keep_error",
+        opening_order="sequential",
+        confirmatory=False,
+        expected_param_hash="aaaaaaaaaaaaaaaa",
+        expected_hashes_by_engine={
+            "Nabla-A": "aaaaaaaaaaaaaaaa",
+            "Nabla-B": "bbbbbbbbbbbbbbbb",
+        },
+        do_replay=False,
+        abort_on_structural_fail=False,
+        write_summary_json=False,
+        inject={"stdout": stdout, "pgn": "", "log": log},
+    )
+    assert r["gsprt"]["stopped_reason"] == "sprt_llr_nonfinite_error"
+    assert r["gsprt"]["stopped_reason"] != "sprt_continue_before_cap_error"
+    assert r["usable"] is False
+
+
+def test_at_cap_boundary_games_max_minus_2_minus_1_and_max() -> None:
+    """at_cap is games >= max_games (not max_games-1); prove with stop/continue."""
+    from harness.match import resolve_sprt_verdict
+
+    lower = math.log(0.05 / 0.95)
+    upper = math.log(0.95 / 0.05)
+    max_games = 100
+
+    # games = max_games - 2: NOT at cap → validated H1 stop is accept_h1.
+    pre = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=upper + 0.01,
+        harness_llr=upper + 0.01,
+        games=max_games - 2,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert pre["sprt_at_cap"] is False
+    assert pre["decision"] == "accept_h1"
+    assert pre["force_invalid"] is False
+
+    # games = max_games - 1: still NOT at cap (the −1 quirk is rejected).
+    almost = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=upper + 0.01,
+        harness_llr=upper + 0.01,
+        games=max_games - 1,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert almost["sprt_at_cap"] is False
+    assert almost["decision"] == "accept_h1"
+
+    # games = max_games: at cap; stop line is anomalous → INVALID.
+    at = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=-0.5,
+        harness_llr=-0.5,
+        games=max_games,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert at["sprt_at_cap"] is True
+    assert at["decision"] == "invalid_run"
+    assert at["stopped_reason"] == "sprt_stop_at_cap_error"
+
+    # games = max_games, no stop, mid LLR → inconclusive (matches sprt_cap_finite).
+    mid = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=-0.42,
+        harness_llr=-0.42,
+        games=32,
+        max_games=32,
+        lower_bound=-2.99,
+        upper_bound=5.02,
+    )
+    assert mid["sprt_at_cap"] is True
+    assert mid["decision"] == "inconclusive"
+
+
+def test_sigma_nan_llr_usable_via_real_cmd_measure_sigma_pg() -> None:
+    """X1: σ with NaN LLR (wide elo±1000) stays usable through real cmd_measure_sigma_pg.
+
+    Uses real run_match (inject for fastchess stdout), not a stubbed run_match.
+    """
+    import argparse
+    import tempfile
+
+    import run_harness as rh
+    import harness.config as cfg
+    from harness.config import EngineConfig
+    from harness.match import run_match as real_run_match
+
+    before_runs = set()
+    live_runs = ROOT / "benchmarks" / "harness" / "runs"
+    if live_runs.exists():
+        before_runs = {p.resolve() for p in live_runs.glob("*") if p.is_file()}
+
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        run_dir.mkdir()
+        art_root.mkdir()
+        book = base / "book.pgn"
+        book.write_text(
+            "".join(
+                f'[Event "o{i}"]\n[Result "*"]\n\n1. e4 e5 *\n\n' for i in range(4)
+            ),
+            encoding="utf-8",
+        )
+        # Spread OK (≥2 bins, σ>0, ≥500 pairs) but LLR NaN under wide bounds —
+        # σ must stay usable (SPRT gate exempt).
+        stdout = (
+            "Games: 1000, Wins: 20, Losses: 20, Draws: 960, Points: 500.0 (50.00 %)\n"
+            "Ptnml(0-2): [10, 0, 480, 0, 10], WL/DD Ratio: 1.00\n"
+            "LLR: -nan (nan%) (-2.94, 2.94) [-1000.00, 1000.00]\n"
+            "Finished match\n"
+        )
+        # param_hash must be hex for ENGINE_TELEMETRY_RE ([0-9a-f]+).
+        ph_base = "aaaaaaaaaaaaaaaa"
+        ph_tuned = "bbbbbbbbbbbbbbbb"
+        log = "\n".join(
+            [
+                "0 Nabla-L1-baseline <--- position startpos",
+                "0 Nabla-L1-baseline <--- go nodes 1000000000",
+                _tel_line("Nabla-L1-baseline", 1, ph_base),
+                "0 Nabla-L1-baseline ---> bestmove e2e4",
+                "0 Nabla-L1-tuned <--- position startpos moves e2e4",
+                "0 Nabla-L1-tuned <--- go nodes 1000000000",
+                _tel_line("Nabla-L1-tuned", 1, ph_tuned),
+                "0 Nabla-L1-tuned ---> bestmove e7e5",
+            ]
+        )
+
+        def run_match_injected(**kwargs):  # noqa: ANN003
+            kwargs = dict(kwargs)
+            kwargs["book"] = book
+            kwargs["rounds"] = 2
+            kwargs["do_replay"] = False
+            kwargs["abort_on_structural_fail"] = False
+            kwargs["require_fastchess_183_gate"] = False
+            kwargs["write_summary_json"] = False
+            kwargs["inject"] = {"stdout": stdout, "pgn": "", "log": log}
+            # Ensure engines match telemetry names/hashes from inject.
+            kwargs["eng_a"] = EngineConfig(
+                name="Nabla-L1-baseline", kind="nabla", options={"Level": 1}
+            )
+            kwargs["eng_b"] = EngineConfig(
+                name="Nabla-L1-tuned",
+                kind="nabla",
+                options={"Level": 1, "Param_mu_n": 41},
+            )
+            kwargs["expected_param_hash"] = ph_base
+            kwargs["expected_hashes_by_engine"] = {
+                "Nabla-L1-baseline": ph_base,
+                "Nabla-L1-tuned": ph_tuned,
+            }
+            return real_run_match(**kwargs)
+
+        old = (cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR)
+        cfg.RUN_DIR = rh.RUN_DIR = run_dir
+        cfg.ART_DIR = rh.ART_DIR = art_root
+        stubs = {
+            "_require_clean_pinned_tree": lambda _sha: {
+                "harness_commit_sha": "abc",
+                "harness_tree_dirty": False,
+                "harness_dirty_paths_sample": [],
+                "harness_commit_expected_pin": "abc",
+                "harness_commit_matches_pin": True,
+            },
+            "_load_tuned_validated": lambda _p: {"Param_mu_n": 41},
+            "_ensure_nabla": lambda: None,
+            "_ensure_shuffles": lambda: None,
+            "_param_hash": lambda: ph_base,
+        }
+        saved = {k: getattr(rh, k) for k in stubs}
+        for k, v in stubs.items():
+            setattr(rh, k, v)
+        saved_run = rh.run_match
+        saved_md = rh.measure_move_diff_frac
+        saved_ph = rh.param_hash_for_options
+        saved_req = rh.require_fastchess_183
+        saved_lock = rh.load_shuffle_lock
+        import subprocess as sp
+
+        saved_check = sp.check_call
+        rh.run_match = run_match_injected
+        rh.measure_move_diff_frac = lambda **_k: {
+            "move_diff_frac": 0.1,
+            "move_diff_n": 1,
+            "move_diff_sample_n": 10,
+        }
+        rh.param_hash_for_options = lambda *_a, **_k: ph_tuned
+        rh.require_fastchess_183 = lambda **_k: {
+            "fastchess_version": "1.8.3",
+            "fastchess_sha256_ok": True,
+        }
+        rh.load_shuffle_lock = lambda: {
+            "books": {"8moves_v3": {"shuffled_sha256": "0" * 64}}
+        }
+        sp.check_call = lambda *_a, **_k: 0
+        try:
+            rh.cmd_measure_sigma_pg(
+                argparse.Namespace(
+                    tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+                    expected_harness_sha="abc",
+                    level=1,
+                )
+            )
+            out = run_dir / "sigma_pg_L1.json"
+            assert out.is_file(), "usable σ JSON missing"
+            data = json.loads(out.read_text(encoding="utf-8"))
+            assert data.get("usable") is True
+            assert data.get("sigma_pg", 0) > 0
+            assert data.get("occupied_ptnml_bins", 0) >= 2
+            assert not (run_dir / "sigma_pg_L1.INVALID.json").exists()
+        finally:
+            rh.run_match = saved_run
+            rh.measure_move_diff_frac = saved_md
+            rh.param_hash_for_options = saved_ph
+            rh.require_fastchess_183 = saved_req
+            rh.load_shuffle_lock = saved_lock
+            sp.check_call = saved_check
+            for k, v in saved.items():
+                setattr(rh, k, v)
+            cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR = old
+
+    if live_runs.exists():
+        after_runs = {p.resolve() for p in live_runs.glob("*") if p.is_file()}
+        assert after_runs == before_runs
+
+
+def test_sigma_forfeit_exception_invalidates_current() -> None:
+    """G-B: good → run_match exception → current σ is INVALID → good again."""
+    import argparse
+    import tempfile
+
+    import run_harness as rh
+    import harness.config as cfg
+    from harness.a2_allowlist import prefer_result_json
+
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        run_dir.mkdir()
+        art_root.mkdir()
+        old = (cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR)
+        cfg.RUN_DIR = rh.RUN_DIR = run_dir
+        cfg.ART_DIR = rh.ART_DIR = art_root
+
+        seq = {"i": 0}
+        plans = [
+            {"usable": True, "ptnml": [10, 0, 480, 0, 10]},
+            "RAISE",
+            {"usable": True, "ptnml": [20, 0, 460, 0, 20]},
+        ]
+
+        def fake_run_match(**kwargs):  # noqa: ANN003
+            plan = plans[seq["i"]]
+            seq["i"] += 1
+            if plan == "RAISE":
+                raise RuntimeError("A1-rev1 post-run validator FAILED (time_forfeit)")
+            return {
+                "usable": True,
+                "gsprt": {"ptnml": plan["ptnml"], "wins": 0, "losses": 0, "draws": 1000},
+                "structural": {"passed": True},
+                "book_sha256": "0" * 64,
+                "binary_sha256": "0" * 64,
+                "param_hash_by_engine": {},
+            }
+
+        stubs = {
+            "_require_clean_pinned_tree": lambda _sha: {
+                "harness_commit_sha": "abc",
+                "harness_tree_dirty": False,
+                "harness_dirty_paths_sample": [],
+                "harness_commit_expected_pin": "abc",
+                "harness_commit_matches_pin": True,
+            },
+            "_load_tuned_validated": lambda _p: {"Param_mu_n": 41},
+            "_ensure_nabla": lambda: None,
+            "_ensure_shuffles": lambda: None,
+            "_param_hash": lambda: "baselinehash",
+        }
+        saved = {k: getattr(rh, k) for k in stubs}
+        for k, v in stubs.items():
+            setattr(rh, k, v)
+        saved_run = rh.run_match
+        saved_md = rh.measure_move_diff_frac
+        saved_ph = rh.param_hash_for_options
+        saved_req = rh.require_fastchess_183
+        saved_lock = rh.load_shuffle_lock
+        rh.run_match = fake_run_match
+        rh.measure_move_diff_frac = lambda **_k: {
+            "move_diff_frac": 0.1,
+            "move_diff_n": 1,
+            "move_diff_sample_n": 10,
+        }
+        rh.param_hash_for_options = lambda *_a, **_k: "tunedhash"
+        rh.require_fastchess_183 = lambda **_k: {
+            "fastchess_version": "1.8.3",
+            "fastchess_sha256_ok": True,
+        }
+        rh.load_shuffle_lock = lambda: {
+            "books": {"8moves_v3": {"shuffled_sha256": "0" * 64}}
+        }
+        import subprocess as sp
+
+        saved_check = sp.check_call
+        sp.check_call = lambda *_a, **_k: 0
+        ns = argparse.Namespace(
+            tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+            expected_harness_sha="abc",
+            level=1,
+        )
+        try:
+            rh.cmd_measure_sigma_pg(ns)
+            assert (run_dir / "sigma_pg_L1.json").is_file()
+            try:
+                rh.cmd_measure_sigma_pg(ns)
+                raise AssertionError("expected exception from forfeit")
+            except RuntimeError as exc:
+                assert "forfeit" in str(exc).lower() or "FAILED" in str(exc)
+            assert (run_dir / "sigma_pg_L1.INVALID.json").is_file()
+            assert not (run_dir / "sigma_pg_L1.json").is_file()
+            rh.cmd_measure_sigma_pg(ns)
+            cur = prefer_result_json(run_dir, "sigma_pg_L1")
+            assert cur is not None and cur.name == "sigma_pg_L1.json"
+        finally:
+            rh.run_match = saved_run
+            rh.measure_move_diff_frac = saved_md
+            rh.param_hash_for_options = saved_ph
+            rh.require_fastchess_183 = saved_req
+            rh.load_shuffle_lock = saved_lock
+            sp.check_call = saved_check
+            for k, v in saved.items():
+                setattr(rh, k, v)
+            cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR = old
+
+
+def test_ava_prime_exception_invalidates_pass_report() -> None:
+    """G-A: run_match exception INVALID/supersedes prior pass:true A′ report."""
+    import argparse
+    import tempfile
+
+    import run_harness as rh
+    import harness.config as cfg
+    from harness.a2_allowlist import prefer_result_json
+
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        run_dir.mkdir()
+        art_root.mkdir()
+        old = (cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR)
+        cfg.RUN_DIR = rh.RUN_DIR = run_dir
+        cfg.ART_DIR = rh.ART_DIR = art_root
+
+        # Seed a prior pass:true report.
+        prior = {
+            "family": "outside_confirmatory",
+            "pass": True,
+            "failures": [],
+            "usable": True,
+        }
+        (run_dir / "validate_ava_prime_L1.json").write_text(
+            json.dumps(prior), encoding="utf-8"
+        )
+
+        def boom(**_k):  # noqa: ANN003
+            raise RuntimeError("injected run_match failure")
+
+        stubs = {
+            "_require_clean_pinned_tree": lambda _sha: {
+                "harness_commit_sha": "abc",
+                "harness_tree_dirty": False,
+                "harness_dirty_paths_sample": [],
+                "harness_commit_expected_pin": "abc",
+                "harness_commit_matches_pin": True,
+            },
+            "_ensure_nabla": lambda: None,
+            "_ensure_shuffles": lambda: None,
+            "_param_hash": lambda: "baselinehash",
+            "discover_param_catalog": lambda **_k: {
+                "Param_mu_n": {"default": 40, "min": 0, "max": 100}
+            },
+            "require_a2_allowlisted_perturbation": lambda **_k: {
+                "knob": "Param_mu_n",
+                "delta_milli": 3,
+                "sign": 1,
+                "candidate_milli": 43,
+                "source": "tools/benchmark/precheck/a2_result.json",
+            },
+            "validate_param_milli": lambda *_a, **_k: None,
+            "param_hash_for_options": lambda *_a, **_k: "primehash",
+            "measure_move_diff_frac": lambda **_k: {
+                "move_diff_frac": 0.05,
+                "move_diff_n": 75,
+                "move_diff_sample_n": 1500,
+            },
+            "require_fastchess_183": lambda **_k: {
+                "fastchess_version": "1.8.3",
+                "fastchess_sha256_ok": True,
+            },
+            "nabla_engine": lambda *a, **k: type(
+                "E", (), {"name": a[0], "options": {}}
+            )(),
+        }
+        saved = {k: getattr(rh, k) for k in stubs}
+        for k, v in stubs.items():
+            setattr(rh, k, v)
+        saved_run = rh.run_match
+        rh.run_match = boom
+        import subprocess as sp
+
+        saved_check = sp.check_call
+        sp.check_call = lambda *_a, **_k: 0
+        try:
+            try:
+                rh.cmd_validate_ava_prime(
+                    argparse.Namespace(
+                        param="Param_mu_n",
+                        perturb_milli=3,
+                        min_move_diff_frac=0.02,
+                        expected_harness_sha="abc",
+                        level=1,
+                        rounds=150,
+                    )
+                )
+                raise AssertionError("expected run_match exception")
+            except RuntimeError as exc:
+                assert "injected" in str(exc)
+            inv = run_dir / "validate_ava_prime_L1.INVALID.json"
+            assert inv.is_file()
+            assert not (run_dir / "validate_ava_prime_L1.json").is_file()
+            data = json.loads(inv.read_text(encoding="utf-8"))
+            assert data.get("pass") is False
+            assert data.get("invalid") is True
+            cur = prefer_result_json(run_dir, "validate_ava_prime_L1")
+            assert cur is not None and cur.name.endswith(".INVALID.json")
+        finally:
+            rh.run_match = saved_run
+            sp.check_call = saved_check
+            for k, v in saved.items():
+                setattr(rh, k, v)
+            cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR = old
+
+
+def test_a32_h5_rounds_anchor_margin_clamps_and_stops() -> None:
+    """PL A3.2: L1 anchor σ=0.5025 → corrected 19826, margined 21809; clamps; σ≤0."""
+    import math
+
+    from harness.recompute_h5_p90 import corrected_p90_rounds, recommend_rounds
+
+    # Reference point.
+    assert approx(corrected_p90_rounds(0.5025), 19826.0, 1e-9)
+    ref = recommend_rounds(0.5025, current_rounds=20_000)
+    assert ref["corrected_p90_rounds"] == 19826.0
+    assert ref["margined_rounds"] == 21_809  # ceil(1.10 * 19826)
+    assert ref["recommended_rounds"] == 21_809
+    assert ref["must_raise"] is True
+    assert ref["stop_and_report_to_pl"] is False
+    assert ref["anchor_sigma_pg"] == 0.5025
+    assert ref["anchor_p90_rounds_true_plus5"] == 19_826
+    assert ref["anchor_p90_games_true_plus5"] == 39_652
+    assert ref["anchor_margin"] == 1.10
+
+    # 20k floor (low σ).
+    low = recommend_rounds(0.30, current_rounds=20_000)
+    assert low["margined_rounds"] < 20_000 or math.ceil(1.10 * corrected_p90_rounds(0.30)) < 20_000
+    assert low["recommended_rounds"] == 20_000
+    assert low["must_raise"] is False
+    assert low["stop_and_report_to_pl"] is False
+
+    # 34.2k cap via margin; σ=0.65 triggers stop.
+    hi = recommend_rounds(0.65, current_rounds=20_000)
+    assert hi["stop_and_report_to_pl"] is True
+    assert hi["stop_reason"] == "sigma_pg>=0.65"
+    assert hi["recommended_rounds"] is None
+    assert hi["corrected_p90_rounds"] <= 34_200 or hi["stop_and_report_to_pl"]
+
+    # corrected > 34200 also stops (very large σ).
+    huge = recommend_rounds(0.80, current_rounds=20_000)
+    assert huge["corrected_p90_rounds"] > 34_200
+    assert huge["stop_and_report_to_pl"] is True
+
+    # σ ≤ 0 raises.
+    try:
+        recommend_rounds(0.0)
+        raise AssertionError("expected ValueError for σ<=0")
+    except ValueError:
+        pass
+    try:
+        corrected_p90_rounds(-1.0)
+        raise AssertionError("expected ValueError for σ<=0")
+    except ValueError:
+        pass
+
+    # Never lower when current is already above margined.
+    held = recommend_rounds(0.5025, current_rounds=25_000)
+    assert held["recommended_rounds"] == 25_000
+    assert held["must_raise"] is False
+
+
+def test_recompute_from_json_refuses_tracked_and_invalid() -> None:
+    """N-R: module --from-json rejects tracked stand-in / INVALID / superseded."""
+    import tempfile
+
+    from harness.recompute_h5_p90 import load_sigma_from_json
+    import harness.config as cfg
+
+    tracked = ROOT / "benchmarks" / "harness" / "sigma_pg_L0.json"
+    if tracked.is_file():
+        try:
+            load_sigma_from_json(tracked)
+            raise AssertionError("expected refuse tracked stand-in")
+        except SystemExit as exc:
+            assert "tracked" in str(exc).lower() or "stand" in str(exc).lower() or "canonical" in str(exc).lower() or "parent" in str(exc).lower()
+
+    with tempfile.TemporaryDirectory() as td:
+        run_dir = pathlib.Path(td) / "runs"
+        run_dir.mkdir()
+        old = cfg.RUN_DIR
+        cfg.RUN_DIR = run_dir
+        try:
+            inv = run_dir / "sigma_pg_L1.json"
+            inv.write_text(json.dumps({"usable": False, "invalid": True, "sigma_pg": 0.5}), encoding="utf-8")
+            try:
+                load_sigma_from_json(inv)
+                raise AssertionError("expected refuse usable!=true")
+            except SystemExit as exc:
+                assert "usable" in str(exc).lower()
+            bad = run_dir / "sigma_pg_L1.superseded-x.json"
+            bad.write_text("{}", encoding="utf-8")
+            try:
+                load_sigma_from_json(bad)
+                raise AssertionError("expected refuse superseded")
+            except SystemExit as exc:
+                assert "superseded" in str(exc).lower()
+        finally:
+            cfg.RUN_DIR = old
 
 
 def test_structural_gate() -> None:
@@ -1933,10 +2516,19 @@ def main() -> None:
     import harness.match as match_mod
     import run_harness as rh
 
+    try:
+        import pytest as _pytest
+
+        _skip_types: tuple = (_pytest.skip.Exception,)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        _skip_types = ()
+
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
+    skipped = 0
     harness_runs = ROOT / "benchmarks" / "harness" / "runs"
     harness_scratch = ROOT / "benchmarks" / "harness" / "scratch"
+    harness_art = ROOT / "benchmarks" / "harness" / "artifacts"
 
     def _file_set(root: pathlib.Path) -> set[pathlib.Path]:
         if not root.exists():
@@ -1945,6 +2537,7 @@ def main() -> None:
 
     before_runs = _file_set(harness_runs)
     before_scratch = _file_set(harness_scratch)
+    before_art = _file_set(harness_art)
 
     with tempfile.TemporaryDirectory() as td:
         base = pathlib.Path(td)
@@ -1971,6 +2564,20 @@ def main() -> None:
                 try:
                     fn()
                     print(f"PASS {fn.__name__}")
+                except _skip_types as exc:  # type: ignore[misc]
+                    skipped += 1
+                    print(f"SKIP {fn.__name__}: {exc}")
+                except RuntimeError as exc:
+                    if str(exc).startswith("SKIP:"):
+                        skipped += 1
+                        print(f"SKIP {fn.__name__}: {exc}")
+                    else:
+                        failed += 1
+                        print(f"FAIL {fn.__name__}: {exc}")
+                except SystemExit as exc:
+                    # Tests that expect SystemExit must catch it; uncaught = FAIL.
+                    failed += 1
+                    print(f"FAIL {fn.__name__}: SystemExit({exc})")
                 except Exception as exc:  # noqa: BLE001
                     failed += 1
                     print(f"FAIL {fn.__name__}: {exc}")
@@ -1987,14 +2594,21 @@ def main() -> None:
 
     after_runs = _file_set(harness_runs)
     after_scratch = _file_set(harness_scratch)
-    if after_runs != before_runs or after_scratch != before_scratch:
+    after_art = _file_set(harness_art)
+    if (
+        after_runs != before_runs
+        or after_scratch != before_scratch
+        or after_art != before_art
+    ):
         raise SystemExit(
-            "pytest wrote into benchmarks/harness/runs/ or scratch/: "
-            f"runsΔ={after_runs - before_runs} scratchΔ={after_scratch - before_scratch}"
+            "tests wrote into benchmarks/harness/runs/, scratch/, or artifacts/: "
+            f"runsΔ={after_runs - before_runs} "
+            f"scratchΔ={after_scratch - before_scratch} "
+            f"artΔ={after_art - before_art}"
         )
     if failed:
-        raise SystemExit(f"{failed}/{len(tests)} failed")
-    print(f"all {len(tests)} passed")
+        raise SystemExit(f"{failed}/{len(tests)} failed ({skipped} skipped)")
+    print(f"all {len(tests)} passed ({skipped} skipped)")
 
 
 if __name__ == "__main__":

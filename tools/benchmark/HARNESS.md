@@ -73,7 +73,7 @@ fastchess 1.8.3 uses an ITP-approximate LLR (error ≈ 6×10⁻⁴) and prints L
 
 | Situation | Verdict |
 | --- | --- |
-| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (every mode; checked before the cap branch). |
+| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (every SPRT mode; checked before the cap branch). **σ (`label=sigma_pg`) is exempt** — it is a spread measurement with wide `elo±1000`, not an SPRT verdict. |
 | ΔLLR beyond tolerance, or stop-vs-exact disagreement | **INVALID** (every path, including at the cap). |
 | Any fastchess SPRT stop line at/past the round cap | **INVALID** (anomalous: d7b47e8 cannot fire a stop at the cap). |
 | Round cap reached (finite LLR, no stop) | Exact LLR vs bounds only: above upper → H1, below lower → H0, else **inconclusive**. |
@@ -106,7 +106,14 @@ not advertise them (confirmed via `uci`). The harness injects
 
 `recompute-h5-p90 --from-json` accepts only the canonical live name
 `sigma_pg_L1.json` under the resolved `RUN_DIR` or `artifacts/sigma_pg_L1/`;
-refuses other directories, `*.superseded-*`, and any other name.
+refuses other directories, `*.superseded-*`, INVALID / stand-in / tracked-stale
+inputs, and any other name (N-R; non-zero exit).
+
+**A3.2 H5 rounds from σ_pg** (P-10 L1 anchor σ=0.5025 → 19,826 p90 rounds):
+`corrected_p90_rounds = 19826·(σ/0.5025)²`, then
+`rounds = min(34200, max(20000, ceil(1.10·corrected)))`. Stop/report if
+`σ≥0.65` or `corrected>34200`. Output reports `corrected_p90_rounds` and
+`margined_rounds` beside the anchor constants.
 
 ## Primary (confirmatory + sigma)
 

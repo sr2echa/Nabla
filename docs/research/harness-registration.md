@@ -56,8 +56,10 @@ nodes=1000000000
   stand-in.
 - Record in the sigma JSON: both builds' `param_hash`, binary SHA256, harness
   commit SHA, book shuffled SHA, slice.
-- After σ_pg: raise H5 `-rounds` to `ceil(p90/2)` **only upward**, up to
-  **34 200**. If `ceil(p90/2) > 34200`, **stop and report to Project Lead**.
+- After σ_pg (PL A3.2): `corrected_p90_rounds = 19826·(σ/0.5025)²` (P-10 L1
+  anchor), then `rounds = min(34200, max(20000, ceil(1.10·corrected)))`,
+  **never lower**. **Stop and report to Project Lead** if `σ_pg ≥ 0.65` or
+  `corrected_p90_rounds > 34200`.
 
 ## A1.6 — Multiplicity
 

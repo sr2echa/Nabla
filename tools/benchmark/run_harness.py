@@ -401,33 +401,55 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         extra_options={key: prime_milli},
     )
     tag = f"ava_prime_L{lvl}"
-    r = run_match(
-        tag=tag,
-        eng_a=a,
-        eng_b=b,
-        level=lvl,
-        book=SECOND_BOOK,
-        seed=BASE_SEED + 100 + lvl,
-        rounds=rounds,
-        elo0=0.0,
-        elo1=5.0,
-        alpha=0.05,
-        beta=0.05,
-        elo_model="normalized",
-        label="diagnostic_ava_prime",
-        opening_order="sequential",
-        opening_start_1based=AVA_PRIME_START,
-        slice_end=AVA_PRIME_MAX_ROUNDS,
-        confirmatory=False,
-        expected_param_hash=ph_base,
-        expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
-        do_replay=True,
-        replay_min_positions=1000,
-        nodes_only=True,
-        require_param_hash_divergence=True,
-        require_fastchess_183_gate=True,
-        allow_fastchess_sha_mismatch=False,
-    )
+    stem = f"validate_ava_prime_L{lvl}"
+    # G-A: on any run_match exception, INVALID/supersede a prior pass:true report
+    # before re-raising so a stale usable A′ never stays current.
+    try:
+        r = run_match(
+            tag=tag,
+            eng_a=a,
+            eng_b=b,
+            level=lvl,
+            book=SECOND_BOOK,
+            seed=BASE_SEED + 100 + lvl,
+            rounds=rounds,
+            elo0=0.0,
+            elo1=5.0,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="diagnostic_ava_prime",
+            opening_order="sequential",
+            opening_start_1based=AVA_PRIME_START,
+            slice_end=AVA_PRIME_MAX_ROUNDS,
+            confirmatory=False,
+            expected_param_hash=ph_base,
+            expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
+            do_replay=True,
+            replay_min_positions=1000,
+            nodes_only=True,
+            require_param_hash_divergence=True,
+            require_fastchess_183_gate=True,
+            allow_fastchess_sha_mismatch=False,
+        )
+    except Exception as exc:
+        fail_body = json.dumps(
+            {
+                "family": "outside_confirmatory",
+                "pass": False,
+                "failures": [f"run_match_exception: {exc}"],
+                "invalid": True,
+                "usable": False,
+                "not_for_N": True,
+                **ident,
+                **fc_meta,
+                **move_diff,
+            },
+            indent=2,
+        ) + "\n"
+        finalize_run_outcome(stem, RUN_DIR, usable=False, body=fail_body)
+        finalize_run_outcome(tag, RUN_DIR, usable=False, body=fail_body)
+        raise
     sigma = sigma_pg_from_ptnml(r["gsprt"]["ptnml"])["sigma_pg"]
     occupied = sum(1 for c in r["gsprt"]["ptnml"] if c > 0)
     llr = r["gsprt"].get("llr")
@@ -469,7 +491,6 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         **ident,
     }
     print(json.dumps(report, indent=2))
-    stem = f"validate_ava_prime_L{lvl}"
     body = json.dumps(report, indent=2) + "\n"
     # Live report under RUN_DIR only (committed validate_ava_prime_L*.json are stand-ins).
     finalize_run_outcome(stem, RUN_DIR, usable=not fails, body=body)
@@ -524,35 +545,44 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     a = nabla_engine("Nabla-L1-baseline", 1)
     b = nabla_engine("Nabla-L1-tuned", 1, extra_options=tuned_opts)
     # Do not write summary JSON inside run_match: spread must run first.
-    r = run_match(
-        tag="sigma_pg_L1",
-        eng_a=a,
-        eng_b=b,
-        level=1,
-        book=BOOK_8MOVES_SHUF,
-        seed=BASE_SEED + 201,
-        rounds=SIGMA_ROUNDS,
-        elo0=-1000,
-        elo1=1000,
-        alpha=0.05,
-        beta=0.05,
-        elo_model="normalized",
-        label="sigma_pg",
-        opening_order="sequential",
-        opening_start_1based=SIGMA_START,
-        slice_end=BOOK_8MOVES_N,
-        confirmatory=False,
-        expected_param_hash=ph_baseline,
-        expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned},
-        do_replay=True,
-        replay_min_positions=1000,
-        nodes_only=True,
-        nodes=PRIMARY_NODES,
-        require_param_hash_divergence=True,
-        require_fastchess_183_gate=True,
-        allow_fastchess_sha_mismatch=False,
-        write_summary_json=False,
-    )
+    # G-B: any exception (forfeit, structural abort, …) must INVALID the live σ
+    # so an older usable file never stays current.
+    try:
+        r = run_match(
+            tag="sigma_pg_L1",
+            eng_a=a,
+            eng_b=b,
+            level=1,
+            book=BOOK_8MOVES_SHUF,
+            seed=BASE_SEED + 201,
+            rounds=SIGMA_ROUNDS,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="sigma_pg",
+            opening_order="sequential",
+            opening_start_1based=SIGMA_START,
+            slice_end=BOOK_8MOVES_N,
+            confirmatory=False,
+            expected_param_hash=ph_baseline,
+            expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned},
+            do_replay=True,
+            replay_min_positions=1000,
+            nodes_only=True,
+            nodes=PRIMARY_NODES,
+            require_param_hash_divergence=True,
+            require_fastchess_183_gate=True,
+            allow_fastchess_sha_mismatch=False,
+            write_summary_json=False,
+        )
+    except Exception as exc:
+        _write_sigma_invalid(
+            f"sigma run_match exception: {exc}",
+            extra={**ident, **fc_meta, **move_diff},
+        )
+        raise
     if not r.get("usable", True):
         _write_sigma_invalid(
             "sigma run unusable (structural/post-run fail)",
@@ -617,55 +647,13 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     _write_sigma_usable(stats)
 
 
-_CANONICAL_SIGMA_JSON_NAMES = frozenset({"sigma_pg_L1.json"})
-
-
-def _allowed_sigma_from_json_dirs() -> set[pathlib.Path]:
-    """Canonical parents for --from-json after symlink resolution."""
-    return {
-        RUN_DIR.resolve(),
-        (ART_DIR / "sigma_pg_L1").resolve(),
-    }
-
-
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
     sigma = args.sigma_pg
     if args.from_json:
-        path = pathlib.Path(args.from_json)
-        name = path.name
-        if "superseded-" in name:
-            raise SystemExit(
-                f"refusing --from-json: superseded artifact {name!r} (exit 1)"
-            )
-        if name not in _CANONICAL_SIGMA_JSON_NAMES:
-            raise SystemExit(
-                f"refusing --from-json: non-canonical name {name!r}; "
-                f"expected one of {sorted(_CANONICAL_SIGMA_JSON_NAMES)} (exit 1)"
-            )
-        resolved = path.resolve()
-        allowed_dirs = _allowed_sigma_from_json_dirs()
-        if resolved.parent not in allowed_dirs:
-            raise SystemExit(
-                "refusing --from-json: path must live under the canonical "
-                f"RUN_DIR ({RUN_DIR}) or artifacts/sigma_pg_L1/ after resolving "
-                f"symlinks; got parent {resolved.parent} (exit 1)"
-            )
-        data = json.loads(resolved.read_text(encoding="utf-8"))
-        if "sigma_pg" not in data:
-            raise SystemExit(
-                "refusing --from-json: missing sigma_pg field (exit 1)"
-            )
-        if data.get("usable") is not True:
-            raise SystemExit(
-                "refusing --from-json: usable!=true (exit 1)"
-            )
-        if data.get("stand_in") or data.get("not_for_N"):
-            raise SystemExit("refusing stand-in / not_for_N sigma JSON for N planning")
-        if data.get("invalid"):
-            raise SystemExit("refusing invalid / unusable sigma JSON for N planning")
-        sigma = float(data["sigma_pg"])
-        if sigma <= 0:
-            raise SystemExit("refusing sigma_pg<=0 JSON for N planning")
+        # Same refusals as harness.recompute_h5_p90.load_sigma_from_json (N-R).
+        from harness.recompute_h5_p90 import load_sigma_from_json
+
+        sigma = load_sigma_from_json(pathlib.Path(args.from_json))
     if sigma is None:
         raise SystemExit("pass --sigma-pg or --from-json")
     if float(sigma) <= 0:

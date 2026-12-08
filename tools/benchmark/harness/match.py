@@ -231,8 +231,16 @@ def resolve_sprt_verdict(
     Cap branch (finite LLR, no stop): exact LLR vs bounds; continue →
     inconclusive. Before the cap with a validated stop → that accept.
     Continue before the cap with no stop → ERROR/INVALID.
+
+    ``at_cap`` is ``games >= max_games`` (not ``max_games - 1``). The d7b47e8
+    quirk (``updateSprtStatus`` before ``match_count_++``, roundrobin.cpp
+    133/135/152) explains why fastchess prints no stop *at* the final game
+    count — see ``smoke/sprt_cap_evidence/sprt_cap_finite.stdout.txt``
+    (Games: 32 of 32, no SPRT-completed line) vs ``sprt_stop_early.stdout.txt``
+    (Games: 18 of 64 with a real stop). It does **not** justify treating
+    ``max_games - 1`` as already at the cap.
     """
-    at_cap = int(games) >= int(max_games) - 1
+    at_cap = int(games) >= int(max_games)
     disagree: float | None = None
     flag = False
     if (
@@ -942,6 +950,17 @@ def run_match(
         confirmatory=confirmatory,
         stop_conflict=bool(fc_sprt.get("fastchess_stop_conflict")),
     )
+    # X1: σ is a spread measurement with wide elo0/elo1 (±1000); its LLR is often
+    # NaN and is not an SPRT verdict — exempt from the SPRT LLR INVALID gate.
+    if label == "sigma_pg":
+        verdict = {
+            **verdict,
+            "force_invalid": False,
+            "decision": "sigma_measurement",
+            "stopped_reason": "sigma_measurement_exempt_from_sprt_gate",
+            "sprt_gate_exempt": True,
+            "invalid_reason": None,
+        }
     gsprt_sum["decision"] = verdict["decision"]
     gsprt_sum["stopped_reason"] = verdict["stopped_reason"]
     gsprt_sum["harness_llr"] = verdict["harness_llr"]
@@ -952,6 +971,7 @@ def run_match(
     gsprt_sum["llr_disagreement_tol"] = verdict.get("llr_disagreement_tol")
     gsprt_sum["sprt_at_cap"] = verdict["sprt_at_cap"]
     gsprt_sum["fastchess_stop_conflict"] = bool(fc_sprt.get("fastchess_stop_conflict"))
+    gsprt_sum["sprt_gate_exempt"] = bool(verdict.get("sprt_gate_exempt"))
     if verdict.get("invalid_reason"):
         gsprt_sum["sprt_invalid_reason"] = verdict["invalid_reason"]
 
