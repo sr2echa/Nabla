@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import sys
 
 import pytest
 
@@ -15,18 +16,70 @@ _REAL_PGN_EXPORT = (
 _REAL_STORE_MOUNT = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
 
 _SESSION_VIOLATIONS: list[str] = []
+_AUDIT_HOOK_INSTALLED = False
 
 
 def _is_real_store_path(path: object) -> bool:
-    text = str(path)
+    text = os.fspath(path) if not isinstance(path, str) else path
+    text = os.path.normpath(os.path.expanduser(text))
     if text == _REAL_PGN_EXPORT or text == _REAL_STORE_MOUNT:
         return True
     return text.startswith(_REAL_STORE_MOUNT + os.sep)
 
 
+_AUDIT_PATH_EVENTS = frozenset(
+    {
+        "open",
+        "os.stat",
+        "os.lstat",
+        "os.listdir",
+        "os.scandir",
+        "os.mkdir",
+        "os.makedirs",
+        "os.remove",
+        "os.unlink",
+        "os.rmdir",
+        "os.access",
+        "os.rename",
+    }
+)
+
+
+def _audit_store_guard(event: str, args: tuple) -> None:
+    """M-b: process-wide audit hook — any FS touch under the registered store fails."""
+    if event not in _AUDIT_PATH_EVENTS or not args:
+        return
+    candidates: list[object] = []
+    if event == "os.rename":
+        candidates.extend(args[:2])
+    else:
+        candidates.append(args[0])
+    for path in candidates:
+        if path is None:
+            continue
+        try:
+            if _is_real_store_path(path):
+                msg = f"audit:{event}:{path}"
+                _SESSION_VIOLATIONS.append(msg)
+                raise RuntimeError(
+                    "session store guard: FS touch of registered path via "
+                    f"{event}: {path}"
+                )
+        except (TypeError, ValueError):
+            continue
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Install the store audit hook as early as possible (session start)."""
+    global _AUDIT_HOOK_INSTALLED
+    if not _AUDIT_HOOK_INSTALLED:
+        sys.addaudithook(_audit_store_guard)
+        _AUDIT_HOOK_INSTALLED = True
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _session_forbid_real_pgn_store():
-    """M2: any real-store resolution/touch fails the whole session."""
+    """M2/M-b: any real-store resolution/touch fails the whole session."""
     yield
     if _SESSION_VIOLATIONS:
         pytest.exit(

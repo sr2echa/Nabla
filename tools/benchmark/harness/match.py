@@ -112,14 +112,32 @@ def resolve_bench_phase(override: int | None = None) -> int | None:
     return int(raw)
 
 
+def _path_has_dotdot(path: pathlib.Path) -> bool:
+    """True when any path component is ``..`` (before normalisation)."""
+    return ".." in pathlib.PurePath(os.fspath(path)).parts
+
+
+def _norm_path(path: pathlib.Path) -> pathlib.Path:
+    """Expanduser + normpath + resolve(strict=False). Rejects ``..`` components."""
+    if _path_has_dotdot(path):
+        raise RuntimeError(f"export path must not contain '..' components: {path}")
+    expanded = pathlib.Path(os.path.expanduser(os.fspath(path)))
+    return pathlib.Path(os.path.normpath(expanded)).resolve(strict=False)
+
+
 def _path_is_under(path: pathlib.Path, root: pathlib.Path) -> bool:
-    """True when ``path`` is ``root`` or a subpath (no symlink follow)."""
-    path_abs = path.expanduser().absolute()
-    root_abs = root.expanduser().absolute()
-    if path_abs == root_abs:
+    """True when ``path`` is ``root`` or a subpath after normpath/resolve.
+
+    Rejects paths with a ``..`` component (L-a).
+    """
+    if _path_has_dotdot(path) or _path_has_dotdot(root):
+        return False
+    path_n = _norm_path(path)
+    root_n = _norm_path(root)
+    if path_n == root_n:
         return True
     try:
-        path_abs.relative_to(root_abs)
+        path_n.relative_to(root_n)
         return True
     except ValueError:
         return False
@@ -138,22 +156,53 @@ def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
     return f"{safe_tag}_{ts}_{sha}"
 
 
+def refuse_symlink_mount_ancestors(mount: pathlib.Path) -> None:
+    """L-c: refuse if the mount or any ancestor is a symlink (lstat / is_symlink)."""
+    cur = pathlib.Path(os.path.expanduser(os.fspath(mount)))
+    # Walk with absolute() (no resolve) so we do not follow symlinks.
+    cur = cur if cur.is_absolute() else (pathlib.Path.cwd() / cur)
+    seen: set[str] = set()
+    while True:
+        key = os.fspath(cur)
+        if key in seen:
+            break
+        seen.add(key)
+        if cur.is_symlink():
+            raise RuntimeError(
+                f"refuse symlinked store mount or ancestor: {cur}"
+            )
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+
+
 def refuse_symlink_export_components(
     mount: pathlib.Path, dest: pathlib.Path
 ) -> None:
     """F3: refuse if any path component from ``mount`` down to ``dest`` is a symlink.
 
-    Uses ``Path.is_symlink()`` / ``lstat`` — never ``resolve()``.
+    Uses ``Path.is_symlink()`` / ``lstat`` — never ``resolve()`` for the check.
     """
     mount = pathlib.Path(mount)
     dest = pathlib.Path(dest)
+    if _path_has_dotdot(dest) or _path_has_dotdot(mount):
+        raise RuntimeError(
+            f"export path must not contain '..' components: mount={mount} dest={dest}"
+        )
+    mount_abs = pathlib.Path(os.path.normpath(os.path.expanduser(os.fspath(mount))))
+    dest_abs = pathlib.Path(os.path.normpath(os.path.expanduser(os.fspath(dest))))
+    if not mount_abs.is_absolute():
+        mount_abs = pathlib.Path.cwd() / mount_abs
+    if not dest_abs.is_absolute():
+        dest_abs = pathlib.Path.cwd() / dest_abs
     try:
-        rel = dest.expanduser().absolute().relative_to(mount.expanduser().absolute())
+        rel = dest_abs.relative_to(mount_abs)
     except ValueError as exc:
         raise RuntimeError(
             f"export dir {dest} is not under store mount {mount}"
         ) from exc
-    cur = mount
+    cur = mount_abs
     for part in rel.parts:
         cur = cur / part
         if cur.is_symlink():
@@ -172,17 +221,23 @@ def ensure_pgn_export_ready(
     Registered (H5/σ): always the ``DEFAULT_PGN_EXPORT_DIR`` constant — the
     test ``_STORE_ROOT_OVERRIDE``, ``NABLA_PGN_EXPORT_DIR``, and any other root
     are refused. Missing store *mount* is a hard failure; missing ``nabla/pgn``
-    under an OK mount is created with ``mkdir -p``. Symlinked components from
-    the mount down to the export dir are refused (F3).
+    under an OK mount is created with ``mkdir -p``. Symlinked mount/ancestors
+    (L-c) and symlinked components from the mount down to the export dir (F3)
+    are refused. Paths with ``..`` are refused (L-a).
 
     Unregistered: requires an explicit existing ``export_dir`` (arg); no
-    ``mkdir -p`` (F5/F6). Does not default to the registered store.
+    ``mkdir -p`` (F5/F6). Does not default to the registered store. An
+    explicit dir under the registered store root is refused (L-d).
     """
     if registered:
         # Always the registered constant — ignore override / env / foreign dirs.
         store = DEFAULT_PGN_EXPORT_DIR
         mount = store.parent.parent
         dest = pathlib.Path(export_dir) if export_dir is not None else store
+        if _path_has_dotdot(dest):
+            raise RuntimeError(
+                f"registered export dir must not contain '..' components: {dest}"
+            )
         if not _path_is_under(dest, store):
             raise RuntimeError(
                 "registered run (H5/σ) pgn export dir must resolve under "
@@ -193,12 +248,13 @@ def ensure_pgn_export_ready(
             raise RuntimeError(
                 f"registered store mount missing or not writable: {mount}"
             )
+        refuse_symlink_mount_ancestors(mount)
         refuse_symlink_export_components(mount, dest)
         # Missing pgn/ under an OK mount is not a failure — create it.
         dest.mkdir(parents=True, exist_ok=True)
         if not os.access(dest, os.W_OK):
             raise RuntimeError(f"pgn export dir not writable after mkdir: {dest}")
-        return dest.absolute()
+        return _norm_path(dest)
 
     # Unregistered: explicit dir required; must already exist (F5/F6).
     dest = pathlib.Path(export_dir) if export_dir is not None else None
@@ -210,22 +266,24 @@ def ensure_pgn_export_ready(
             f"(set {PGN_EXPORT_DIR_ENV} or pass export_dir); "
             "refusing implicit registered store"
         )
+    if _path_has_dotdot(dest):
+        raise RuntimeError(
+            f"unregistered export dir must not contain '..' components: {dest}"
+        )
+    # L-d: refuse explicit dirs under the registered store root/mount.
+    store_mount = DEFAULT_PGN_EXPORT_DIR.parent.parent
+    if _path_is_under(dest, store_mount) or _path_is_under(dest, DEFAULT_PGN_EXPORT_DIR):
+        raise RuntimeError(
+            "unregistered export dir refused under registered store root: "
+            f"{dest}"
+        )
     if not dest.is_dir():
         raise RuntimeError(
             f"unregistered export dir must already exist (no mkdir -p): {dest}"
         )
     if not os.access(dest, os.W_OK):
         raise RuntimeError(f"pgn export dir not writable: {dest}")
-    # Still refuse when the explicit dir sits under the registered mount via a
-    # symlink component (F3), if it is under that mount at all.
-    mount = DEFAULT_PGN_EXPORT_DIR.parent.parent
-    try:
-        dest.expanduser().absolute().relative_to(mount.expanduser().absolute())
-    except ValueError:
-        pass
-    else:
-        refuse_symlink_export_components(mount, dest)
-    return dest.absolute()
+    return _norm_path(dest)
 
 
 def force_bench_phase_export(phase: int = 3) -> None:
@@ -255,6 +313,7 @@ def compress_cull(
     export_dir: pathlib.Path | None = None,
     require_registered_store: bool = False,
     allow_export: bool = True,
+    export_skip_reason: str | None = None,
 ) -> dict[str, Any]:
     """Compress ``path`` to ``.zst``; never delete the archive (V33-32).
 
@@ -308,7 +367,9 @@ def compress_cull(
         if not verified:
             meta["pgn_export_skipped"] = "zst_verify_failed"
         elif not allow_export:
-            meta["pgn_export_skipped"] = "export_refused_nonreal_run"
+            meta["pgn_export_skipped"] = (
+                export_skip_reason or "export_refused_nonreal_run"
+            )
         elif not require_registered_store and export_dir is None:
             meta["pgn_export_skipped"] = "export_dir_not_configured"
         else:
@@ -1561,6 +1622,14 @@ def run_match(
         pgn_text=pgn_text_for_validate,
     )
     allow_export = refuse_export is None
+    export_skip_reason = refuse_export
+    # L-b: unregistered INVALID runs must never export a PGN (exploratory etc.).
+    unregistered_invalid = (not registered) and (
+        (not bool(structural.passed)) or (not bool(post.get("ok")))
+    )
+    if unregistered_invalid:
+        allow_export = False
+        export_skip_reason = "export_refused_unregistered_invalid"
     pgn_meta: dict[str, Any] = {}
     log_meta: dict[str, Any] = {}
     moves_meta: dict[str, Any] = {}
@@ -1573,6 +1642,7 @@ def run_match(
             export_dir=_export_dir,
             require_registered_store=bool(registered),
             allow_export=allow_export,
+            export_skip_reason=export_skip_reason,
         )
     if log_path.exists():
         log_meta = compress_cull(log_path, "log", run_id=tag, phase=_phase)

@@ -3404,51 +3404,75 @@ def test_zst_verify_failed_keeps_raw_and_invalidates_run(
             importlib.import_module("zstandard")
 
 
-def test_env_store_override_ignored_by_real_cli(
-    tmp_path: pathlib.Path, monkeypatch
-) -> None:
-    """M1: subprocess σ CLI ignores NABLA_PGN_STORE_ROOT_TEST / INJECT store redirect.
-
-    Env vars must not redirect production exports. Exit non-zero, no usable:true,
-    and nothing written under the tmp mount from the env.
-    """
+def _run_sigma_cli_with_hidden_store(
+    *,
+    tuned: pathlib.Path,
+    expected_sha: str,
+    env: dict[str, str],
+) -> object:
+    """Run measure-sigma-pg with /cursor/stores hidden so the real mount is absent."""
+    import shlex
     import subprocess
 
-    fake_mount = tmp_path / "env_override_mount"
-    fake_mount.mkdir()
-    fake_pgn = fake_mount / "nabla" / "pgn"
-    before = set(fake_mount.rglob("*"))
-    env = os.environ.copy()
-    env["NABLA_HARNESS_TEST_INJECT"] = "1"
-    env["NABLA_PGN_STORE_ROOT_TEST"] = str(fake_mount)
-    # Point at a nonexistent tuned so the CLI fails early without a live match.
-    tuned = tmp_path / "missing_tuned.uci"
-    cmd = [
-        sys.executable,
-        str(ROOT / "tools" / "benchmark" / "run_harness.py"),
-        "measure-sigma-pg",
-        "--tuned",
-        str(tuned),
-        "--expected-harness-sha",
-        "0" * 40,
-        "--level",
-        "1",
-    ]
-    proc = subprocess.run(
-        cmd,
+    pathlib.Path("/tmp/nabla_fake_stores_empty").mkdir(parents=True, exist_ok=True)
+    inner = " ".join(
+        [
+            "mount --rbind /tmp/nabla_fake_stores_empty /cursor/stores",
+            "&&",
+            shlex.quote(sys.executable),
+            shlex.quote(str(ROOT / "tools" / "benchmark" / "run_harness.py")),
+            "measure-sigma-pg",
+            "--tuned",
+            shlex.quote(str(tuned)),
+            "--expected-harness-sha",
+            shlex.quote(expected_sha),
+            "--level",
+            "1",
+        ]
+    )
+    return subprocess.run(
+        ["unshare", "-Urm", "bash", "-c", inner],
         cwd=str(ROOT),
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_env_store_override_ignored_by_real_cli(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """M-a: σ CLI ignores NABLA_PGN_STORE_ROOT_TEST; reaches store preflight.
+
+    Uses the real HEAD pin and a valid tuned file, hides the FUSE store mount
+    so preflight fails with ``registered store mount missing``, and asserts the
+    tmp env override receives no writes.
+    """
+    import subprocess
+
+    # Valid tuned file (UCI option line). Loaded only after preflight.
+    tuned = tmp_path / "tuned.uci"
+    tuned.write_text("setoption name Param_chi value 351\n", encoding="utf-8")
+    fake_mount = tmp_path / "env_override_mount"
+    fake_mount.mkdir()
+    before = set(fake_mount.rglob("*"))
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True
+    ).strip()
+    env = os.environ.copy()
+    env["NABLA_HARNESS_TEST_INJECT"] = "1"
+    env["NABLA_PGN_STORE_ROOT_TEST"] = str(fake_mount)
+    proc = _run_sigma_cli_with_hidden_store(
+        tuned=tuned, expected_sha=head, env=env
+    )
     assert proc.returncode != 0
     combined = (proc.stdout or "") + (proc.stderr or "")
-    assert "usable\": true" not in combined.lower().replace(" ", "")
+    assert "registered store mount missing" in combined.lower()
     assert '"usable": true' not in combined
     after = set(fake_mount.rglob("*"))
     assert after == before, f"env override mount gained files: {after - before}"
-    assert not fake_pgn.exists() or not any(fake_pgn.glob("*.pgn.zst"))
+    assert not any(fake_mount.rglob("*.pgn.zst"))
 
 
 def test_preflight_mkdir_pgn_under_mount_and_missing_mount(
@@ -3477,27 +3501,47 @@ def test_preflight_mkdir_pgn_under_mount_and_missing_mount(
     assert not standin.exists()
     got = ensure_pgn_export_ready(registered=True)
     assert got.is_dir()
-    assert got == standin.absolute()
+    assert got == standin.resolve(strict=False)
     assert os.access(got, os.W_OK)
 
 
 def test_production_resolver_refuses_missing_mount(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """M2: production resolver (override unset) refuses a missing mount stand-in."""
+    """M-b: production resolver with the real DEFAULT constant, mount simulated absent.
+
+    Uses the literal registered path string but patches ``Path.is_dir`` so the
+    real mount is never stat'd (audit hook), simulating absence.
+    """
     import harness.match as match_mod
     from harness.match import ensure_pgn_export_ready
 
+    real_pgn = pathlib.Path(
+        "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2/nabla/pgn"
+    )
+    real_mount = real_pgn.parent.parent
     monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
     monkeypatch.delenv("NABLA_PGN_STORE_ROOT_TEST", raising=False)
     monkeypatch.delenv(match_mod.HARNESS_TEST_INJECT_ENV, raising=False)
-    fake = tmp_path / "absent_store" / "nabla" / "pgn"
-    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", fake)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", real_pgn)
+
+    real_prefix = str(real_mount)
+    orig_is_dir = pathlib.Path.is_dir
+
+    def _fake_is_dir(self: pathlib.Path) -> bool:
+        text = os.path.normpath(os.fspath(self))
+        if text == real_prefix or text.startswith(real_prefix + os.sep):
+            return False  # simulate absence — no real FS touch
+        return orig_is_dir(self)
+
+    monkeypatch.setattr(pathlib.Path, "is_dir", _fake_is_dir)
     try:
         ensure_pgn_export_ready(registered=True)
         raise AssertionError("expected missing mount refuse")
     except RuntimeError as exc:
-        assert "mount" in str(exc).lower() or "writable" in str(exc).lower()
+        assert "registered store mount missing" in str(exc).lower()
+    # Confirm we exercised the real constant, not a tmp stand-in.
+    assert str(match_mod.DEFAULT_PGN_EXPORT_DIR) == str(real_pgn)
 
 
 def test_preflight_does_not_mutate_prior_usable(
@@ -4010,7 +4054,221 @@ def test_f6_unregistered_no_mkdir_p_export_dir(
     existing = tmp_path / "ok_export"
     existing.mkdir()
     got = ensure_pgn_export_ready(registered=False, export_dir=existing)
-    assert got == existing.absolute()
+    assert got == existing.resolve(strict=False)
+
+
+def test_la_reject_dotdot_export_escape(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """L-a: export_dir with ``..`` is refused; no dir created outside the store."""
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
+
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    store = mount / "nabla" / "pgn"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", store)
+    escape = store / ".." / ".." / ".." / "store_real" / "escape"
+    assert ".." in escape.parts
+    before = list(tmp_path.rglob("*"))
+    try:
+        ensure_pgn_export_ready(registered=True, export_dir=escape)
+        raise AssertionError("expected refuse '..' escape path")
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        assert ".." in msg or "under" in msg or "store" in msg
+    after = list(tmp_path.rglob("*"))
+    assert not (tmp_path / "store_real").exists()
+    assert after == before or not any(
+        p.name == "escape" for p in after if p.is_dir()
+    )
+
+
+def test_lc_refuse_symlinked_mount_or_ancestor(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """L-c: refuse when the store mount itself (or an ancestor) is a symlink."""
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
+
+    real_mount = tmp_path / "real_mount"
+    real_mount.mkdir()
+    link_parent = tmp_path / "link_parent"
+    link_parent.mkdir()
+    linked_mount = link_parent / "store_link"
+    linked_mount.symlink_to(real_mount)
+    standin = linked_mount / "nabla" / "pgn"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", linked_mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", standin)
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected refuse symlinked mount")
+    except RuntimeError as exc:
+        assert "symlink" in str(exc).lower()
+
+    # Ancestor symlink: …/sym_anc/mount where sym_anc is a symlink.
+    real_anc = tmp_path / "real_anc"
+    real_anc.mkdir()
+    (real_anc / "mount").mkdir()
+    sym_anc = tmp_path / "sym_anc"
+    sym_anc.symlink_to(real_anc)
+    mount2 = sym_anc / "mount"
+    standin2 = mount2 / "nabla" / "pgn"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount2)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", standin2)
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected refuse symlinked ancestor")
+    except RuntimeError as exc:
+        assert "symlink" in str(exc).lower()
+
+
+def test_ld_unregistered_export_under_store_refused(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """L-d: unregistered run with export dir inside the store root is refused."""
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
+
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    store = mount / "nabla" / "pgn"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
+    monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", store)
+    try:
+        ensure_pgn_export_ready(registered=False, export_dir=store)
+        raise AssertionError("expected refuse unregistered-under-store")
+    except RuntimeError as exc:
+        assert "registered store" in str(exc).lower() or "refused" in str(exc).lower()
+    nested = store / "subdir"
+    nested.mkdir()
+    try:
+        ensure_pgn_export_ready(registered=False, export_dir=nested)
+        raise AssertionError("expected refuse nested under store")
+    except RuntimeError as exc:
+        assert "registered store" in str(exc).lower() or "refused" in str(exc).lower()
+
+
+def test_lb_unregistered_invalid_does_not_export(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """L-b: unregistered INVALID run must not export its PGN."""
+    from harness.config import EngineConfig
+    from harness import match as match_mod
+    from harness.match import BENCH_PHASE_ENV, run_match
+
+    export_dir = tmp_path / "expl_export"
+    export_dir.mkdir()
+    monkeypatch.setenv(BENCH_PHASE_ENV, "3")
+    monkeypatch.setenv("NABLA_PGN_EXPORT_DIR", str(export_dir))
+    # Allow inject past the nonreal refuse so L-b's unregistered-invalid path runs.
+    monkeypatch.setattr(match_mod, "export_refused_nonreal_reason", lambda **_k: None)
+
+    book = tmp_path / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    ph = "aaaaaaaaaaaaaaaa"
+    # Hash mismatch → structural FAIL (INVALID), still writes a PGN via inject.
+    pgn = (
+        '[Event "a"]\n[White "Nabla-A"]\n[Black "Nabla-B"]\n[Result "1-0"]\n\n'
+        "1. e4 e5 1-0\n"
+    )
+    log = "\n".join(
+        [
+            "0 Nabla-A <--- position startpos",
+            "0 Nabla-A <--- go nodes 1000000000",
+            _tel_line("Nabla-A", 1, ph),
+            "0 Nabla-A ---> bestmove e2e4",
+            "0 Nabla-B <--- position startpos moves e2e4",
+            "0 Nabla-B <--- go nodes 1000000000",
+            _tel_line("Nabla-B", 1, "bbbbbbbbbbbbbbbb"),
+            "0 Nabla-B ---> bestmove e7e5",
+        ]
+    )
+    stdout = (
+        "Games: 1, Wins: 1, Losses: 0, Draws: 0\n"
+        "Ptnml(0-2): [0, 0, 0, 0, 1]\n"
+        "LLR: 0.00 (0.0%) (-2.94, 2.94) [0.00, 5.00]\n"
+        "Finished match\n"
+    )
+    before = set(export_dir.glob("*"))
+    r = run_match(
+        tag="lb_no_export",
+        eng_a=EngineConfig(name="Nabla-A", kind="nabla", options={"Level": 1}),
+        eng_b=EngineConfig(name="Nabla-B", kind="nabla", options={"Level": 1}),
+        level=1,
+        book=book,
+        seed=1,
+        rounds=1,
+        elo0=0.0,
+        elo1=5.0,
+        alpha=0.05,
+        beta=0.05,
+        elo_model="normalized",
+        label="exploratory",
+        opening_order="sequential",
+        confirmatory=False,
+        expected_param_hash=ph,
+        expected_hashes_by_engine={"Nabla-A": ph, "Nabla-B": "deadbeefdeadbeef"},
+        do_replay=False,
+        abort_on_structural_fail=False,
+        write_summary_json=False,
+        registered=False,
+        inject={"stdout": stdout, "pgn": pgn, "log": log},
+    )
+    assert r["usable"] is False
+    assert r["pgn"].get("pgn_export") is None
+    assert r["pgn"].get("pgn_export_skipped") == "export_refused_unregistered_invalid"
+    assert set(export_dir.glob("*")) == before
+
+
+def test_mb_audit_hook_catches_real_store_touch(tmp_path: pathlib.Path) -> None:
+    """M-b: pytest-in-subprocess probe that stats/opens/lists the real store fails."""
+    import subprocess
+
+    tests_dir = ROOT / "tools" / "benchmark" / "tests"
+    probe = tests_dir / "_tmp_audit_probe.py"
+    probe.write_text(
+        '''
+import os
+
+REAL = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
+
+def test_probe_stat_open_listdir_real_store():
+    os.stat(REAL)
+    os.listdir(REAL)
+    open(os.path.join(REAL, "probe.txt"), "w").close()
+''',
+        encoding="utf-8",
+    )
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                str(probe),
+                "-p",
+                "no:cacheprovider",
+                "-q",
+                "--tb=line",
+            ],
+            cwd=str(ROOT / "tools" / "benchmark"),
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "tools" / "benchmark")},
+        )
+    finally:
+        probe.unlink(missing_ok=True)
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    assert proc.returncode != 0, combined
+    assert (
+        "session store guard" in combined.lower()
+        or "registered path" in combined.lower()
+        or "audit:" in combined.lower()
+    ), combined
 
 
 def test_recommend_rounds_nan_inf_fail_closed() -> None:

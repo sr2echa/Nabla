@@ -772,8 +772,8 @@ def _append_h5_wrapper_exception(
 ) -> bool:
     """L2/F4: if THIS run already wrote INVALID, keep it and append exception info.
 
-    Matches ``run_started_at`` (or ``pgn.pgn_export_run_id``) so a stale INVALID
-    from an earlier run is not annotated — the caller writes a fresh record.
+    Matches ``run_started_at`` so a stale INVALID from an earlier run is not
+    annotated — the caller writes a fresh record.
 
     Returns True when an existing INVALID was preserved (not overwritten).
     """
