@@ -1672,7 +1672,9 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert smoke_lower < -0.42 < smoke_upper
 
     # --- M1: stop-vs-exact / ΔLLR / stop-at-cap run BEFORE the cap branch ---
-    # Cap + H1 stop + exact LLR −116.8 → INVALID (not accept_h0 from cap branch).
+    from harness.match import SPRT_DELTA_LLR_ERROR, SPRT_STOP_VS_EXACT_ERROR
+
+    # Cap + H1 stop + exact LLR −116.8 → INVALID via ΔLLR (fires before stop-at-cap).
     m1_stop_disagree = resolve_sprt_verdict(
         fastchess_verdict="accept_h1",
         fastchess_llr=2.95,
@@ -1686,7 +1688,7 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert m1_stop_disagree["decision"] == "invalid_run"
     assert m1_stop_disagree["force_invalid"] is True
     assert m1_stop_disagree["sprt_at_cap"] is True
-    assert m1_stop_disagree["stopped_reason"] == "sprt_llr_disagreement_error"
+    assert m1_stop_disagree["stopped_reason"] == SPRT_DELTA_LLR_ERROR
 
     # Cap + large ΔLLR alone (no stop) → INVALID (flagged, not silent continue).
     m1_dllr = resolve_sprt_verdict(
@@ -1701,7 +1703,8 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert m1_dllr["decision"] == "invalid_run"
     assert m1_dllr["force_invalid"] is True
     assert m1_dllr["llr_disagreement_flag"] is True
-    assert m1_dllr["stopped_reason"] == "sprt_llr_disagreement_error"
+    assert m1_dllr["stopped_reason"] == SPRT_DELTA_LLR_ERROR
+    assert m1_dllr["stopped_reason"] != SPRT_STOP_VS_EXACT_ERROR
 
     # Cap + any stop line is anomalous → INVALID (even if LLRs agree mid-band).
     m1_stop_at_cap = resolve_sprt_verdict(
@@ -2407,6 +2410,190 @@ def test_a32_h5_rounds_anchor_margin_clamps_and_stops() -> None:
     held = recommend_rounds(0.5025, current_rounds=25_000)
     assert held["recommended_rounds"] == 25_000
     assert held["must_raise"] is False
+
+
+def test_p10_a32_l0_l2_rounds_table_via_recommend_rounds() -> None:
+    """P-10 / A3.2: L0/L2 p90 table via real recommend_rounds (H5 sizing path)."""
+    from harness.recompute_h5_p90 import (
+        corrected_p90_rounds,
+        p90_games_at_sigma,
+        recommend_rounds,
+    )
+    import run_harness as rh
+
+    # Same object the harness embeds as h5_p90_recommendation after σ.
+    assert rh.recommend_rounds is recommend_rounds
+
+    # p90_games(σ) = 39652·(σ/0.5025)²; corrected = games/2.
+    for sigma in (0.4198, 0.4555, 0.5025, 0.60, 0.6499, 0.65):
+        games = 39_652 * (sigma / 0.5025) ** 2
+        assert abs(p90_games_at_sigma(sigma) - games) <= 0.1
+        assert abs(corrected_p90_rounds(sigma) - games / 2.0) <= 0.1
+
+    cases = [
+        # σ, label, corrected_rounds, margined, final (or None = stop)
+        (0.4198, "L0", 13_837.2, 15_221, 20_000),
+        (0.4555, "L2", 16_290.7, 17_920, 20_000),
+        (0.5025, "anchor", 19_826.0, 21_809, 21_809),
+        (0.60, None, 28_266.1, 31_093, 31_093),
+        (0.6499, None, 33_163.2, 36_480, 34_200),
+        (0.65, None, None, None, None),
+    ]
+    for sigma, _label, corr_exp, marg_exp, final_exp in cases:
+        out = recommend_rounds(sigma, current_rounds=20_000)
+        if final_exp is None:
+            assert out["stop_and_report_to_pl"] is True
+            assert out["stop_reason"] == "sigma_pg>=0.65"
+            assert out["recommended_rounds"] is None
+            continue
+        assert abs(out["corrected_p90_rounds"] - corr_exp) <= 0.1
+        assert out["margined_rounds"] == marg_exp
+        assert out["recommended_rounds"] == final_exp
+        assert out["stop_and_report_to_pl"] is False
+        # L0/L2 σ values share the H5 sizing entrypoint (no level branch).
+        assert out["anchor_sigma_pg"] == 0.5025
+        assert out["anchor_p90_games_true_plus5"] == 39_652
+
+
+def test_v33_32_compress_cull_verify_export_and_no_zst_delete() -> None:
+    """V33-32: verify-before-raw-delete; never drop .zst; phase-3+ export."""
+    import hashlib
+    import importlib
+    import sys
+    import tempfile
+    import types
+
+    from harness.match import GIT_TRACKED_ARTIFACT_MAX_BYTES, compress_cull
+
+    assert GIT_TRACKED_ARTIFACT_MAX_BYTES == 5 * 1024 * 1024
+
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        export_ok = base / "export"
+        export_ok.mkdir()
+        art = base / "art"
+        art.mkdir()
+        payload = b'[Event "t"]\n\n1. e4 e5 *\n' * 50
+
+        # Good verify: zst survives; raw deleted; sha/size in meta; exported.
+        pgn = art / "runA.pgn"
+        pgn.write_bytes(payload)
+        meta = compress_cull(pgn, "pgn", run_id="runA", phase=3, export_dir=export_ok)
+        zst = pathlib.Path(meta["pgn_zst"])
+        assert zst.is_file()
+        assert not pgn.exists()
+        assert meta["raw_deleted"] is True
+        assert meta["zst_verified"] is True
+        assert meta["zst_bytes"] == zst.stat().st_size
+        assert meta["zst_sha256"] == hashlib.sha256(zst.read_bytes()).hexdigest()
+        exported = export_ok / "runA.pgn.zst"
+        assert exported.is_file()
+        assert meta["pgn_export"] == str(exported)
+        assert exported.read_bytes() == zst.read_bytes()
+
+        # Corrupt zst (fake zstandard): raw kept; zst never deleted.
+        pgn_bad = art / "runD.pgn"
+        pgn_bad.write_bytes(payload)
+        fake = types.ModuleType("zstandard")
+
+        class _FC:
+            def __init__(self, level: int = 3) -> None:
+                pass
+
+            def compress(self, data: bytes) -> bytes:
+                return b"x" * 16
+
+        class _FD:
+            def decompress(self, data: bytes) -> bytes:
+                raise RuntimeError("corrupt zst")
+
+        fake.ZstdCompressor = _FC  # type: ignore[attr-defined]
+        fake.ZstdDecompressor = _FD  # type: ignore[attr-defined]
+        saved_zstd = sys.modules.get("zstandard")
+        sys.modules["zstandard"] = fake
+        try:
+            meta_bad = compress_cull(
+                pgn_bad, "pgn", run_id="runD", phase=1, export_dir=export_ok
+            )
+        finally:
+            if saved_zstd is not None:
+                sys.modules["zstandard"] = saved_zstd
+            else:
+                sys.modules.pop("zstandard", None)
+                importlib.import_module("zstandard")
+        assert pgn_bad.exists()
+        assert pathlib.Path(meta_bad["pgn_zst"]).is_file()
+        assert meta_bad["raw_deleted"] is False
+        assert meta_bad["zst_verified"] is False
+
+        # >5 MiB payload still exported on phase-3; size never culls the zst.
+        big = art / "runBig.pgn"
+        big.write_bytes(os.urandom(6 * 1024 * 1024))
+        meta_big = compress_cull(
+            big, "pgn", run_id="runBig", phase=3, export_dir=export_ok
+        )
+        zst_big = pathlib.Path(meta_big["pgn_zst"])
+        assert zst_big.is_file()
+        assert "zst_deleted_over_5mb" not in meta_big
+        assert (export_ok / "runBig.pgn.zst").is_file()
+        assert meta_big["zst_bytes"] == zst_big.stat().st_size
+        assert meta_big["zst_sha256"]
+
+        # Phase-3 export failure raises when the export dir is missing.
+        pgn_e = art / "runE.pgn"
+        pgn_e.write_bytes(payload)
+        missing = base / "no_such_export_dir"
+        try:
+            compress_cull(pgn_e, "pgn", run_id="runE", phase=3, export_dir=missing)
+            raise AssertionError("expected RuntimeError for missing export dir")
+        except RuntimeError as exc:
+            assert "export dir" in str(exc).lower() or "writable" in str(exc).lower()
+
+
+def test_v33_34_distinct_sprt_disagreement_reasons() -> None:
+    """V33-34: ΔLLR and stop-vs-exact (check b) emit distinct stopped_reason."""
+    from harness.match import (
+        SPRT_DELTA_LLR_ERROR,
+        SPRT_STOP_VS_EXACT_ERROR,
+        resolve_sprt_verdict,
+    )
+    from harness.registration import SPRT_STOPPED_REASONS, registration_manifest
+
+    assert SPRT_DELTA_LLR_ERROR == "sprt_delta_llr_error"
+    assert SPRT_STOP_VS_EXACT_ERROR == "sprt_stop_vs_exact_error"
+    assert SPRT_DELTA_LLR_ERROR in SPRT_STOPPED_REASONS
+    assert SPRT_STOP_VS_EXACT_ERROR in SPRT_STOPPED_REASONS
+    assert "sprt_llr_disagreement_error" not in SPRT_STOPPED_REASONS
+    assert "sprt_llr_disagreement_error" not in registration_manifest()["sprt_stopped_reasons"]
+
+    lower = math.log(0.05 / (1.0 - 0.05))
+    upper = math.log((1.0 - 0.05) / 0.05)
+
+    delta = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=2.95,
+        harness_llr=-116.8,
+        games=100,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert delta["stopped_reason"] == SPRT_DELTA_LLR_ERROR
+
+    # Check b: LLRs agree, before cap, H1 stop but exact LLR far below upper.
+    check_b = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=-0.5,
+        harness_llr=-0.5,
+        games=100,
+        max_games=20_000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert check_b["stopped_reason"] == SPRT_STOP_VS_EXACT_ERROR
+    assert check_b["stopped_reason"] != SPRT_DELTA_LLR_ERROR
+    assert check_b["decision"] == "invalid_run"
+    assert check_b["force_invalid"] is True
 
 
 def test_recompute_from_json_refuses_tracked_and_invalid() -> None:

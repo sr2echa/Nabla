@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 from typing import Any
@@ -48,6 +50,33 @@ _TIME_FORFEIT_RE = re.compile(
 )
 _INFO_STRING_ERROR_RE = re.compile(r"(?i)\binfo string error\b")
 
+# V33-32: PGN .zst export (phase-3+). 5 MiB is a git-commit policy only —
+# never used to decide what to keep or export.
+DEFAULT_PGN_EXPORT_DIR = pathlib.Path(
+    "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2/nabla/pgn"
+)
+PGN_EXPORT_DIR_ENV = "NABLA_PGN_EXPORT_DIR"
+BENCH_PHASE_ENV = "NABLA_BENCH_PHASE"
+GIT_TRACKED_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def resolve_pgn_export_dir(override: pathlib.Path | None = None) -> pathlib.Path:
+    if override is not None:
+        return pathlib.Path(override)
+    env = os.environ.get(PGN_EXPORT_DIR_ENV)
+    if env:
+        return pathlib.Path(env)
+    return DEFAULT_PGN_EXPORT_DIR
+
+
+def resolve_bench_phase(override: int | None = None) -> int | None:
+    if override is not None:
+        return int(override)
+    raw = os.environ.get(BENCH_PHASE_ENV)
+    if raw is None or str(raw).strip() == "":
+        return None
+    return int(raw)
+
 
 def ensure_dirs() -> None:
     ART_DIR.mkdir(parents=True, exist_ok=True)
@@ -62,28 +91,72 @@ def count_book_positions(book: pathlib.Path) -> int:
     return len(re.findall(r'\[Event "', text))
 
 
-def compress_cull(path: pathlib.Path, kind: str) -> dict[str, Any]:
+def compress_cull(
+    path: pathlib.Path,
+    kind: str,
+    *,
+    run_id: str | None = None,
+    phase: int | None = None,
+    export_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Compress ``path`` to ``.zst``; never delete the archive (V33-32).
+
+    Raw may be deleted only after a successful verify (decompress + byte length
+    and sha256 match). PGN archives for phase-3+ runs are always exported to
+    ``export_dir/<run-id>.pgn.zst`` regardless of size; a missing/unwritable
+    export dir is a structural error. The 5 MiB limit applies only to files
+    committed to git (``GIT_TRACKED_ARTIFACT_MAX_BYTES``), never to keep/export.
+    """
     import zstandard as zstd
 
     if not path.exists():
         return {}
     raw = path.read_bytes()
     out = path.with_suffix(path.suffix + ".zst")
-    out.write_bytes(zstd.ZstdCompressor(level=10).compress(raw))
-    meta = {
+    compressed = zstd.ZstdCompressor(level=10).compress(raw)
+    out.write_bytes(compressed)
+    zst_bytes = out.stat().st_size
+    zst_sha256 = hashlib.sha256(compressed).hexdigest()
+    meta: dict[str, Any] = {
         kind: str(path),
         f"{kind}_zst": str(out),
         "raw_bytes": len(raw),
-        "zst_bytes": out.stat().st_size,
+        "zst_bytes": zst_bytes,
+        "zst_sha256": zst_sha256,
         "raw_mb": round(len(raw) / (1024 * 1024), 3),
-        "zst_mb": round(out.stat().st_size / (1024 * 1024), 3),
+        "zst_mb": round(zst_bytes / (1024 * 1024), 3),
+        "raw_deleted": False,
+        "zst_verified": False,
     }
-    if len(raw) > 5 * 1024 * 1024:
+
+    verified = False
+    try:
+        decompressed = zstd.ZstdDecompressor().decompress(out.read_bytes())
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        dec_sha = hashlib.sha256(decompressed).hexdigest()
+        verified = len(decompressed) == len(raw) and dec_sha == raw_sha
+    except Exception:  # noqa: BLE001 — corrupt/truncated zst keeps the raw
+        verified = False
+    meta["zst_verified"] = verified
+    if verified:
         path.unlink(missing_ok=True)
         meta["raw_deleted"] = True
-    if out.exists() and out.stat().st_size > 5 * 1024 * 1024:
-        out.unlink(missing_ok=True)
-        meta["zst_deleted_over_5mb"] = True
+
+    # Phase-3+: always export the PGN zst (size-agnostic); fail closed on I/O.
+    eff_phase = resolve_bench_phase(phase)
+    if kind == "pgn" and eff_phase is not None and eff_phase >= 3:
+        dest_dir = resolve_pgn_export_dir(export_dir)
+        if (not dest_dir.is_dir()) or (not os.access(dest_dir, os.W_OK)):
+            raise RuntimeError(
+                f"phase-{eff_phase}+ pgn export dir missing or not writable: "
+                f"{dest_dir}"
+            )
+        rid = run_id if run_id is not None else path.stem
+        dest = dest_dir / f"{rid}.pgn.zst"
+        shutil.copy2(out, dest)
+        meta["pgn_export"] = str(dest)
+        meta["pgn_export_sha256"] = zst_sha256
+        meta["pgn_export_bytes"] = dest.stat().st_size
     return meta
 
 
@@ -93,6 +166,10 @@ SPRT_FC_LLR_PRINT_DECIMALS = 2
 SPRT_FC_LLR_HALF_ULP = 0.5 * (10 ** (-SPRT_FC_LLR_PRINT_DECIMALS))  # 0.005
 SPRT_ITP_ERROR = 6e-4
 SPRT_LLR_DISAGREE_TOL = SPRT_FC_LLR_HALF_ULP + SPRT_ITP_ERROR  # 5.6e-3
+
+# V33-34: distinct stopped_reason strings for ΔLLR vs stop-vs-exact (check b).
+SPRT_DELTA_LLR_ERROR = "sprt_delta_llr_error"
+SPRT_STOP_VS_EXACT_ERROR = "sprt_stop_vs_exact_error"
 
 # Exact fastchess d7b47e8 stop line: fmt::format(
 #   "SPRT ({}) completed - {} was accepted", getElo(), H0|H1)
@@ -221,12 +298,15 @@ def resolve_sprt_verdict(
     """Map fastchess stop + exact harness LLR to a match verdict (S1 / 3d–3g).
 
     Checks that always run *before* the cap branch (every path → INVALID):
-    - Conflicting H0/H1 stop lines (3g).
-    - NaN/±inf from either fastchess or the exact recompute.
-    - ΔLLR beyond ``SPRT_LLR_DISAGREE_TOL``.
-    - Stop-vs-exact-LLR disagreement.
+    - Conflicting H0/H1 stop lines (3g) → ``sprt_stop_conflict_error``.
+    - NaN/±inf from either fastchess or the exact recompute
+      → ``sprt_llr_nonfinite_error``.
+    - ΔLLR beyond ``SPRT_LLR_DISAGREE_TOL`` → ``sprt_delta_llr_error``.
+    - Stop-vs-exact-LLR disagreement (check b)
+      → ``sprt_stop_vs_exact_error``.
     - Any fastchess SPRT stop line at/past the round cap (anomalous: d7b47e8
-      roundrobin.cpp cannot fire a stop at the cap).
+      roundrobin.cpp cannot fire a stop at the cap)
+      → ``sprt_stop_at_cap_error``.
 
     Cap branch (finite LLR, no stop): exact LLR vs bounds; continue →
     inconclusive. Before the cap with a validated stop → that accept.
@@ -293,7 +373,7 @@ def resolve_sprt_verdict(
     # ΔLLR beyond tolerance → INVALID in every path (including at the cap).
     if flag:
         out["decision"] = "invalid_run"
-        out["stopped_reason"] = "sprt_llr_disagreement_error"
+        out["stopped_reason"] = SPRT_DELTA_LLR_ERROR
         out["force_invalid"] = True
         out["llr_disagreement_flag"] = True
         out["invalid_reason"] = (
@@ -302,7 +382,7 @@ def resolve_sprt_verdict(
         )
         return out
 
-    # Stop-vs-exact and anomalous stop-at-cap — still before the cap branch.
+    # Stop-vs-exact (check b) and anomalous stop-at-cap — still before the cap.
     if fastchess_verdict in ("accept_h0", "accept_h1"):
         if at_cap:
             out["decision"] = "invalid_run"
@@ -324,7 +404,7 @@ def resolve_sprt_verdict(
         )
         if reason is not None:
             out["decision"] = "invalid_run"
-            out["stopped_reason"] = "sprt_llr_disagreement_error"
+            out["stopped_reason"] = SPRT_STOP_VS_EXACT_ERROR
             out["force_invalid"] = True
             out["llr_disagreement_flag"] = True
             out["invalid_reason"] = reason
@@ -1013,9 +1093,29 @@ def run_match(
             track=PRIMARY_TRACK,
             elo_model=elo_model,
         )
-    pgn_meta = compress_cull(pgn_path, "pgn") if pgn_path.exists() and not inject_used else {}
-    log_meta = compress_cull(log_path, "log") if not inject_used else {}
-    moves_meta = compress_cull(moves_path, "moves_jsonl") if not inject_used else {}
+    _phase = resolve_bench_phase()
+    _export_dir = resolve_pgn_export_dir()
+    pgn_meta = (
+        compress_cull(
+            pgn_path,
+            "pgn",
+            run_id=tag,
+            phase=_phase,
+            export_dir=_export_dir,
+        )
+        if pgn_path.exists() and not inject_used
+        else {}
+    )
+    log_meta = (
+        compress_cull(log_path, "log", run_id=tag, phase=_phase)
+        if not inject_used
+        else {}
+    )
+    moves_meta = (
+        compress_cull(moves_path, "moves_jsonl", run_id=tag, phase=_phase)
+        if not inject_used
+        else {}
+    )
 
     from .structural import option_diff_allowed
 

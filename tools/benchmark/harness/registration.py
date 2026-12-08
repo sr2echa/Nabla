@@ -360,6 +360,26 @@ AVA_PRIME_DIAGNOSTIC = {
     "identical_engine_expect": "all pairs in middle (1/2) pentanomial bin",
 }
 
+# V33-34: machine-readable SPRT stopped_reason schema (aggregation / consumers).
+SPRT_STOPPED_REASONS = {
+    "sprt_stop_conflict_error": "conflicting fastchess H0 and H1 stop lines",
+    "sprt_llr_nonfinite_error": "NaN or ±inf LLR from fastchess or exact recompute",
+    "sprt_delta_llr_error": (
+        "ΔLLR between fastchess and exact harness LLR beyond SPRT_LLR_DISAGREE_TOL"
+    ),
+    "sprt_stop_vs_exact_error": (
+        "fastchess SPRT stop disagrees with exact harness LLR vs bounds (check b)"
+    ),
+    "sprt_stop_at_cap_error": "fastchess SPRT stop line at or past the round cap",
+    "sprt_continue_before_cap_error": "continue before the round cap with no stop",
+    "truncate_inconclusive": "round cap reached; exact LLR inside bounds",
+    "cap_exact_llr_accept_h0": "round cap; exact LLR at/below lower bound",
+    "cap_exact_llr_accept_h1": "round cap; exact LLR at/above upper bound",
+    "fastchess_sprt_accept_h0": "validated fastchess H0 stop before the cap",
+    "fastchess_sprt_accept_h1": "validated fastchess H1 stop before the cap",
+    "sigma_measurement_exempt_from_sprt_gate": "σ_pg spread run; SPRT gate exempt",
+}
+
 
 def registration_manifest() -> dict[str, Any]:
     h5 = load_h5_build() if H5_BUILD_PATH.exists() else {}
@@ -394,6 +414,7 @@ def registration_manifest() -> dict[str, Any]:
         "primary_track": PRIMARY_TRACK,
         "book_partition": BOOK_PARTITION,
         "ava_prime_diagnostic": AVA_PRIME_DIAGNOSTIC,
+        "sprt_stopped_reasons": dict(SPRT_STOPPED_REASONS),
         "decision_rule": (
             "Merge/ship follows H5 only. Cap undecided → INCONCLUSIVE "
             "(98.75% CI informational). Exploratory and A′ are diagnostic."

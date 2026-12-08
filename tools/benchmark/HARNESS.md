@@ -73,9 +73,10 @@ fastchess 1.8.3 uses an ITP-approximate LLR (error ≈ 6×10⁻⁴) and prints L
 
 | Situation | Verdict |
 | --- | --- |
-| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (every SPRT mode; checked before the cap branch). **σ (`label=sigma_pg`) is exempt** — it is a spread measurement with wide `elo±1000`, not an SPRT verdict. |
-| ΔLLR beyond tolerance, or stop-vs-exact disagreement | **INVALID** (every path, including at the cap). |
-| Any fastchess SPRT stop line at/past the round cap | **INVALID** (anomalous: d7b47e8 cannot fire a stop at the cap). |
+| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (`sprt_llr_nonfinite_error`; every SPRT mode; checked before the cap branch). **σ (`label=sigma_pg`) is exempt** — it is a spread measurement with wide `elo±1000`, not an SPRT verdict. |
+| ΔLLR beyond tolerance | **INVALID** (`sprt_delta_llr_error`; every path, including at the cap). |
+| Stop-vs-exact-LLR disagreement (check b) | **INVALID** (`sprt_stop_vs_exact_error`; every path, including at the cap). |
+| Any fastchess SPRT stop line at/past the round cap | **INVALID** (`sprt_stop_at_cap_error`; anomalous: d7b47e8 cannot fire a stop at the cap). |
 | Round cap reached (finite LLR, no stop) | Exact LLR vs bounds only: above upper → H1, below lower → H0, else **inconclusive**. |
 | Before cap, fastchess `SPRT (…) completed - H0/H1 was accepted` | Follow that stop, unless exact LLR disagrees beyond tolerance → **INVALID**. |
 | Conflicting H0 and H1 stop lines | **INVALID**. |

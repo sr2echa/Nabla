@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import subprocess
 import sys
@@ -31,7 +32,12 @@ from harness.config import (  # noqa: E402
     nabla_engine,
     require_fastchess_183,
 )
-from harness.match import finalize_run_outcome, run_match  # noqa: E402
+from harness.match import (  # noqa: E402
+    BENCH_PHASE_ENV,
+    PGN_EXPORT_DIR_ENV,
+    finalize_run_outcome,
+    run_match,
+)
 from harness.registration import (  # noqa: E402
     AVA_PRIME_DIAGNOSTIC,
     AVA_PRIME_MAX_ROUNDS,
@@ -796,6 +802,21 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument(
+        "--pgn-export-dir",
+        type=pathlib.Path,
+        default=None,
+        help=(
+            "directory for phase-3+ PGN .zst export "
+            f"(env {PGN_EXPORT_DIR_ENV}; default store path)"
+        ),
+    )
+    p.add_argument(
+        "--bench-phase",
+        type=int,
+        default=None,
+        help=f"protocol phase; ≥3 exports PGN .zst (env {BENCH_PHASE_ENV})",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("provision").set_defaults(func=cmd_provision)
@@ -924,6 +945,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    if getattr(args, "pgn_export_dir", None) is not None:
+        os.environ[PGN_EXPORT_DIR_ENV] = str(args.pgn_export_dir)
+    if getattr(args, "bench_phase", None) is not None:
+        os.environ[BENCH_PHASE_ENV] = str(args.bench_phase)
     args.func(args)
 
 
