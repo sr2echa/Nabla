@@ -1,0 +1,4 @@
+knob,delta_milli,sign,candidate_milli,f,n_diff,n,wilson95_lo,wilson95_hi,outcome
+Param_mu_n,1,1,41,0.008000,12,1500,0.004582,0.013931,continue
+Param_mu_n,2,1,42,0.017333,26,1500,0.011856,0.025277,continue
+Param_mu_n,3,1,43,0.023333,35,1500,0.016825,0.032277,SELECT
