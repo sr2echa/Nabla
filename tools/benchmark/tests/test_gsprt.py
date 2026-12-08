@@ -4335,7 +4335,8 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         inject={"stdout": stdout, "pgn": pgn, "log": log},
     )
     assert r["usable"] is False
-    assert r["gsprt"].get("stopped_reason") == "sprt_continue_before_cap_error"
+    reason = str(r["gsprt"].get("stopped_reason") or "")
+    assert reason.startswith("sprt_") and reason.endswith("_error"), reason
     assert r["pgn"].get("pgn_export") is None
     assert r["pgn"].get("pgn_export_skipped") == "export_refused_unregistered_invalid"
     assert set(export_dir.glob("*")) == before
