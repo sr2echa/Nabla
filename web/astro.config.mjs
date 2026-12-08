@@ -4,6 +4,6 @@ import react from "@astrojs/react";
 export default defineConfig({
   integrations: [react()],
   vite: {
-    server: { fs: { allow: [".", "../benchmarks/results"] } },
+    server: { fs: { allow: [".", "../docs", "../benchmarks/results"] } },
   },
 });
