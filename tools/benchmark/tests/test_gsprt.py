@@ -4899,23 +4899,29 @@ def test_commit_evidence_script_run_id_escape_and_push(
 
 
 def test_m3_env_bypass_ignored_in_process(tmp_path: pathlib.Path, monkeypatch) -> None:
-    """M3: NABLA_PGN_STORE_ROOT_TEST is ignored; missing mount preflight message."""
+    """M3: NABLA_PGN_STORE_ROOT_TEST is ignored; missing mount preflight message.
+
+    DEFAULT points at a missing mount. An env var naming a *writable* tmp mount
+    must not rescue preflight — production must not read that env var.
+    """
     import harness.match as match_mod
     from harness.match import ensure_pgn_export_ready
 
     missing = tmp_path / "missing_mount_for_m3"
+    bypass = tmp_path / "env_bypass_mount"
+    bypass.mkdir()
+    (bypass / "nabla" / "pgn").mkdir(parents=True)
     monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
     monkeypatch.setattr(
         match_mod, "DEFAULT_PGN_EXPORT_DIR", missing / "nabla" / "pgn"
     )
-    # Env bypass must not resurrect a store root in production code.
-    monkeypatch.setenv("NABLA_PGN_STORE_ROOT_TEST", str(tmp_path / "env_bypass_mount"))
-    (tmp_path / "env_bypass_mount").mkdir()
+    monkeypatch.setenv("NABLA_PGN_STORE_ROOT_TEST", str(bypass))
     try:
         ensure_pgn_export_ready(registered=True)
         raise AssertionError("expected missing mount refuse")
     except RuntimeError as exc:
-        assert "registered store mount missing" in str(exc).lower(), str(exc)
+        msg = str(exc).lower()
+        assert "registered store mount missing" in msg, str(exc)
 
 
 def test_m3_no_production_read_of_store_env_var() -> None:
