@@ -17,6 +17,35 @@ and [`docs/research/amendment-A2.md`](../../docs/research/amendment-A2.md).
 | Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/runs/sigma_pg_L1.json` |
 | H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
 | Exploratory nElo | `python3 tools/benchmark/run_harness.py run-exploratory-nelo --tuned PATH/to/tuned.uci` (noob `start=20001` `-rounds 28000`, nElo `[0,5]`, `α=β=0.05`; tuned vs baseline) |
+| Finalize evidence | `python3 tools/benchmark/run_harness.py finalize-evidence --result-json PATH --branch-sha256 HEX --branch-commit-sha SHA` |
+
+## PGN evidence dual-write (phase 3+)
+
+Registered phase-3+ PGN `.zst` files are dual-written: the store copy under
+`…/nabla/pgn/` **and** a commit on the orphan branch `bench/evidence` (never
+`main`, never a PR). The harness does **not** run `git push`; a cloud agent
+commits after the run.
+
+1. **Phase (a) — run.** After a verified store export, the harness stages a
+   copy under `benchmarks/harness/artifacts/evidence_staging/`, records
+   `evidence_status=PENDING`, `evidence_store_sha256`, and
+   `evidence_relpath=evidence/<run_id>/<run_id>.pgn.zst` in the result JSON.
+   Until finalized the run is **INVALID** (`evidence_pending_finalize`) and
+   cannot count as a usable export.
+2. **Cloud-agent commit.** From the repo root:
+   `tools/benchmark/scripts/commit_evidence_to_branch.sh <run_id> <staging.pgn.zst>`
+   creates/updates orphan `bench/evidence`, writes
+   `evidence/<run_id>/<run_id>.pgn.zst`, and prints `branch_commit_sha` plus
+   `branch_sha256` (sha256 of the committed blob via `git cat-file`).
+3. **Phase (b) — finalize.**
+   `finalize-evidence --result-json … --branch-sha256 … --branch-commit-sha …`
+   checks branch sha == store sha and records both plus the commit. Mismatch
+   or missing fields → `evidence_status=FAILED` and INVALID.
+
+Registered-store preflight also `mkdir -p`s the export dir and runs a
+write/fsync/read-back/delete probe; failure refuses the run without mutating
+prior usable JSON. Tests never probe the real registered path (lexical refuse
+under `NABLA_HARNESS_TEST_MODE=1` set by conftest).
 
 ## Output layout (N1)
 

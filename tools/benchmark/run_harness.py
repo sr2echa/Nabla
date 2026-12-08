@@ -37,6 +37,7 @@ from harness.match import (  # noqa: E402
     BENCH_PHASE_ENV,
     PGN_EXPORT_DIR_ENV,
     ensure_pgn_export_ready,
+    finalize_evidence,
     finalize_run_outcome,
     force_bench_phase_export,
     run_match,
@@ -960,6 +961,46 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_finalize_evidence(args: argparse.Namespace) -> None:
+    """Phase (b): attach ``bench/evidence`` blob sha after a cloud-agent commit.
+
+    Compares the branch blob sha256 against the store copy recorded in the
+    result JSON. On mismatch / missing fields → INVALID. Never runs ``git push``.
+    """
+    path = pathlib.Path(args.result_json)
+    if not path.is_file():
+        raise SystemExit(f"finalize-evidence: result JSON not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit("finalize-evidence: result JSON must be an object")
+    updated = finalize_evidence(
+        data,
+        branch_sha256=str(args.branch_sha256),
+        branch_commit_sha=str(args.branch_commit_sha),
+    )
+    path.write_text(json.dumps(updated, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    status = (
+        (updated.get("pgn") or {}).get("evidence_status")
+        if isinstance(updated.get("pgn"), dict)
+        else None
+    )
+    print(
+        json.dumps(
+            {
+                "ok": status == "FINALIZED" and not updated.get("invalid"),
+                "evidence_status": status,
+                "invalid": updated.get("invalid"),
+                "invalid_reason": updated.get("invalid_reason"),
+                "path": str(path),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    if status != "FINALIZED" or updated.get("invalid"):
+        raise SystemExit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument(
@@ -1100,6 +1141,33 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     sp.set_defaults(func=cmd_run_exploratory_nelo)
+
+    sp = sub.add_parser(
+        "finalize-evidence",
+        help=(
+            "phase (b) dual-write: verify bench/evidence blob sha256 against "
+            "the store copy in a result JSON (cloud agent supplies branch sha)"
+        ),
+    )
+    sp.add_argument(
+        "--result-json",
+        type=pathlib.Path,
+        required=True,
+        help="path to the run result JSON written with evidence_status=PENDING",
+    )
+    sp.add_argument(
+        "--branch-sha256",
+        type=str,
+        required=True,
+        help="sha256 of the committed blob on bench/evidence (read back after commit)",
+    )
+    sp.add_argument(
+        "--branch-commit-sha",
+        type=str,
+        required=True,
+        help="git commit sha on bench/evidence that holds the blob",
+    )
+    sp.set_defaults(func=cmd_finalize_evidence)
     return p
 
 

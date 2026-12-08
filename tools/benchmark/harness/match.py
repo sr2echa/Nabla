@@ -56,15 +56,26 @@ _INFO_STRING_ERROR_RE = re.compile(r"(?i)\binfo string error\b")
 DEFAULT_PGN_EXPORT_DIR = pathlib.Path(
     "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2/nabla/pgn"
 )
+# Hard-coded registered prefix (never monkeypatched). Lexical test-mode guard.
+REGISTERED_STORE_PREFIX = (
+    "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
+)
 PGN_EXPORT_DIR_ENV = "NABLA_PGN_EXPORT_DIR"
 BENCH_PHASE_ENV = "NABLA_BENCH_PHASE"
 # Inject gate for run_match(inject=…) only — never a store-path override.
 HARNESS_TEST_INJECT_ENV = "NABLA_HARNESS_TEST_INJECT"
+# Set by conftest only. When "1", any path under REGISTERED_STORE_PREFIX is
+# refused lexically (no stat/lstat/resolve) before production FS work.
+HARNESS_TEST_MODE_ENV = "NABLA_HARNESS_TEST_MODE"
 # Test-only mount stand-in. NEVER read from the environment. Conftest sets this
 # via monkeypatch.setattr(match, "_STORE_ROOT_OVERRIDE", mount). Production
 # always leaves it None so registered exports use DEFAULT_PGN_EXPORT_DIR only.
 _STORE_ROOT_OVERRIDE: pathlib.Path | None = None
 GIT_TRACKED_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
+EVIDENCE_BRANCH = "bench/evidence"
+EVIDENCE_STATUS_PENDING = "PENDING"
+EVIDENCE_STATUS_FINALIZED = "FINALIZED"
+EVIDENCE_STATUS_FAILED = "FAILED"
 
 
 def registered_pgn_store_root() -> pathlib.Path:
@@ -76,15 +87,24 @@ def registered_pgn_store_root() -> pathlib.Path:
     ``DEFAULT_PGN_EXPORT_DIR`` directly — see ``ensure_pgn_export_ready``.
     """
     if _STORE_ROOT_OVERRIDE is not None:
-        return pathlib.Path(_STORE_ROOT_OVERRIDE) / "nabla" / "pgn"
+        root = pathlib.Path(_STORE_ROOT_OVERRIDE) / "nabla" / "pgn"
+        refuse_real_store_path_in_test(root, via="registered_pgn_store_root")
+        return root
+    refuse_real_store_path_in_test(
+        DEFAULT_PGN_EXPORT_DIR, via="registered_pgn_store_root"
+    )
     return DEFAULT_PGN_EXPORT_DIR
 
 
 def registered_store_mount() -> pathlib.Path:
     """Store mount (``…/store-ea8ab544-…``); ``nabla/pgn`` may be created under it."""
     if _STORE_ROOT_OVERRIDE is not None:
-        return pathlib.Path(_STORE_ROOT_OVERRIDE)
-    return DEFAULT_PGN_EXPORT_DIR.parent.parent
+        mount = pathlib.Path(_STORE_ROOT_OVERRIDE)
+        refuse_real_store_path_in_test(mount, via="registered_store_mount")
+        return mount
+    mount = DEFAULT_PGN_EXPORT_DIR.parent.parent
+    refuse_real_store_path_in_test(mount, via="registered_store_mount")
+    return mount
 
 
 def resolve_pgn_export_dir(
@@ -96,9 +116,11 @@ def resolve_pgn_export_dir(
     runs need an explicit dir; registered runs use ``DEFAULT_PGN_EXPORT_DIR``.
     """
     if override is not None:
+        refuse_real_store_path_in_test(override, via="resolve_pgn_export_dir")
         return pathlib.Path(override)
     env = os.environ.get(PGN_EXPORT_DIR_ENV)
     if env:
+        refuse_real_store_path_in_test(env, via="resolve_pgn_export_dir.env")
         return pathlib.Path(env)
     return None
 
@@ -112,23 +134,27 @@ def resolve_bench_phase(override: int | None = None) -> int | None:
     return int(raw)
 
 
-def _path_has_dotdot(path: pathlib.Path) -> bool:
+def _path_has_dotdot(path: pathlib.Path | str) -> bool:
     """True when any path component is ``..`` (before normalisation)."""
     return ".." in pathlib.PurePath(os.fspath(path)).parts
 
 
 def _norm_path(path: pathlib.Path) -> pathlib.Path:
-    """Expanduser + normpath + resolve(strict=False). Rejects ``..`` components."""
+    """Expanduser + abspath + normpath only (lexical — no resolve/stat).
+
+    Rejects ``..`` components (L-a). Symlink safety is handled separately via
+    ``lstat`` / ``is_symlink`` checks.
+    """
     if _path_has_dotdot(path):
         raise RuntimeError(f"export path must not contain '..' components: {path}")
-    expanded = pathlib.Path(os.path.expanduser(os.fspath(path)))
-    return pathlib.Path(os.path.normpath(expanded)).resolve(strict=False)
+    expanded = os.path.expanduser(os.fspath(path))
+    return pathlib.Path(os.path.normpath(os.path.abspath(expanded)))
 
 
 def _path_is_under(path: pathlib.Path, root: pathlib.Path) -> bool:
-    """True when ``path`` is ``root`` or a subpath after normpath/resolve.
+    """True when ``path`` is ``root`` or a subpath after lexical normalisation.
 
-    Rejects paths with a ``..`` component (L-a).
+    Rejects paths with a ``..`` component (L-a). No ``resolve()`` / FS touch.
     """
     if _path_has_dotdot(path) or _path_has_dotdot(root):
         return False
@@ -143,9 +169,48 @@ def _path_is_under(path: pathlib.Path, root: pathlib.Path) -> bool:
         return False
 
 
+def lexical_under_registered_store(path: pathlib.Path | str) -> bool:
+    """True when ``path`` is under the hard-coded registered prefix (no FS I/O)."""
+    if _path_has_dotdot(path):
+        return False
+    text = os.path.normpath(os.path.abspath(os.path.expanduser(os.fspath(path))))
+    prefix = os.path.normpath(REGISTERED_STORE_PREFIX)
+    return text == prefix or text.startswith(prefix + os.sep)
+
+
+def refuse_real_store_path_in_test(path: pathlib.Path | str, *, via: str) -> None:
+    """PL §3: in test mode, raise if ``path`` is under the real store (lexical)."""
+    if os.environ.get(HARNESS_TEST_MODE_ENV) != "1":
+        return
+    if lexical_under_registered_store(path):
+        raise RuntimeError(
+            f"test mode refuses real registered store path via {via}: {path}"
+        )
+
+
 def pgn_export_dir_under_store(path: pathlib.Path) -> bool:
     """True when ``path`` is under the *registered constant* (not the override)."""
     return _path_is_under(path, DEFAULT_PGN_EXPORT_DIR)
+
+
+def probe_export_dir_writable(dest: pathlib.Path) -> None:
+    """Write/fsync/read-back/delete probe — production preflight only."""
+    refuse_real_store_path_in_test(dest, via="probe_export_dir_writable")
+    probe = dest / f".nabla_write_probe_{os.getpid()}"
+    payload = b"nabla-write-probe\n"
+    try:
+        with probe.open("wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        got = probe.read_bytes()
+        if got != payload:
+            raise RuntimeError(
+                f"pgn export dir write probe mismatch: {dest} "
+                f"(wrote {len(payload)} read {len(got)})"
+            )
+    finally:
+        probe.unlink(missing_ok=True)
 
 
 def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
@@ -234,6 +299,8 @@ def ensure_pgn_export_ready(
         store = DEFAULT_PGN_EXPORT_DIR
         mount = store.parent.parent
         dest = pathlib.Path(export_dir) if export_dir is not None else store
+        refuse_real_store_path_in_test(mount, via="ensure_pgn_export_ready.mount")
+        refuse_real_store_path_in_test(dest, via="ensure_pgn_export_ready.dest")
         if _path_has_dotdot(dest):
             raise RuntimeError(
                 f"registered export dir must not contain '..' components: {dest}"
@@ -254,6 +321,7 @@ def ensure_pgn_export_ready(
         dest.mkdir(parents=True, exist_ok=True)
         if not os.access(dest, os.W_OK):
             raise RuntimeError(f"pgn export dir not writable after mkdir: {dest}")
+        probe_export_dir_writable(dest)
         return _norm_path(dest)
 
     # Unregistered: explicit dir required; must already exist (F5/F6).
@@ -266,6 +334,7 @@ def ensure_pgn_export_ready(
             f"(set {PGN_EXPORT_DIR_ENV} or pass export_dir); "
             "refusing implicit registered store"
         )
+    refuse_real_store_path_in_test(dest, via="ensure_pgn_export_ready.unregistered")
     if _path_has_dotdot(dest):
         raise RuntimeError(
             f"unregistered export dir must not contain '..' components: {dest}"
@@ -379,6 +448,7 @@ def compress_cull(
             )
             rid = run_id if run_id is not None else path.stem
             dest = dest_dir / f"{rid}.pgn.zst"
+            refuse_real_store_path_in_test(dest, via="compress_cull.export")
             # Refuse existing files and dangling/existing symlinks (N1).
             if dest.exists() or dest.is_symlink():
                 raise RuntimeError(f"refuse pgn export overwrite or symlink: {dest}")
@@ -394,7 +464,114 @@ def compress_cull(
             meta["pgn_export_sha256"] = export_sha
             meta["pgn_export_bytes"] = dest.stat().st_size
             meta["pgn_export_run_id"] = rid
+            # Dual-write phase (a): stage a copy for the bench/evidence orphan
+            # branch (cloud agent commits; harness never pushes).
+            if require_registered_store:
+                staging = evidence_staging_path(rid)
+                staging.parent.mkdir(parents=True, exist_ok=True)
+                if staging.exists() or staging.is_symlink():
+                    raise RuntimeError(
+                        f"refuse evidence staging overwrite or symlink: {staging}"
+                    )
+                shutil.copy2(out, staging)
+                stage_sha = hashlib.sha256(staging.read_bytes()).hexdigest()
+                if stage_sha != export_sha:
+                    staging.unlink(missing_ok=True)
+                    dest.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"evidence staging sha256 mismatch: store={export_sha} "
+                        f"staging={stage_sha}"
+                    )
+                meta["evidence_status"] = EVIDENCE_STATUS_PENDING
+                meta["evidence_branch"] = EVIDENCE_BRANCH
+                meta["evidence_staging_path"] = str(staging)
+                meta["evidence_store_sha256"] = export_sha
+                meta["evidence_relpath"] = f"evidence/{rid}/{rid}.pgn.zst"
     return meta
+
+
+def evidence_staging_path(run_id: str) -> pathlib.Path:
+    """Local staging path the cloud agent commits to ``bench/evidence``."""
+    safe = re.sub(r"[^\w.-]+", "_", run_id)
+    return ART_DIR / "evidence_staging" / safe / f"{safe}.pgn.zst"
+
+
+def finalize_evidence(
+    result: dict[str, Any],
+    *,
+    branch_sha256: str,
+    branch_commit_sha: str,
+) -> dict[str, Any]:
+    """Phase (b): verify branch blob sha against store sha; record both.
+
+    On mismatch or missing store sha → INVALID evidence failure.
+    """
+    pgn = result.get("pgn") if isinstance(result.get("pgn"), dict) else {}
+    store_sha = str(
+        pgn.get("evidence_store_sha256") or pgn.get("pgn_export_sha256") or ""
+    ).strip()
+    branch_sha = str(branch_sha256 or "").strip().lower()
+    commit = str(branch_commit_sha or "").strip()
+    out = dict(result)
+    out_pgn = dict(pgn)
+    if not store_sha:
+        out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
+        out_pgn["evidence_error"] = "missing_store_sha256"
+        out["usable"] = False
+        out["invalid"] = True
+        out["invalid_reason"] = "evidence_finalize_missing_store_sha"
+        out["pgn"] = out_pgn
+        return out
+    if not branch_sha:
+        out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
+        out_pgn["evidence_error"] = "missing_branch_sha256"
+        out["usable"] = False
+        out["invalid"] = True
+        out["invalid_reason"] = "evidence_finalize_missing_branch_sha"
+        out["pgn"] = out_pgn
+        return out
+    if not commit:
+        out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
+        out_pgn["evidence_error"] = "missing_branch_commit_sha"
+        out["usable"] = False
+        out["invalid"] = True
+        out["invalid_reason"] = "evidence_finalize_missing_branch_commit"
+        out["pgn"] = out_pgn
+        return out
+    if branch_sha != store_sha.lower():
+        out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
+        out_pgn["evidence_error"] = "store_branch_sha_mismatch"
+        out_pgn["evidence_branch_sha256"] = branch_sha
+        out_pgn["evidence_store_sha256"] = store_sha
+        out["usable"] = False
+        out["invalid"] = True
+        out["invalid_reason"] = "evidence_finalize_sha_mismatch"
+        out["pgn"] = out_pgn
+        return out
+    out_pgn["evidence_status"] = EVIDENCE_STATUS_FINALIZED
+    out_pgn["evidence_branch_sha256"] = branch_sha
+    out_pgn["evidence_store_sha256"] = store_sha
+    out_pgn["evidence_branch_commit_sha"] = commit
+    out_pgn["evidence_branch"] = EVIDENCE_BRANCH
+    out_pgn.pop("evidence_error", None)
+    out["pgn"] = out_pgn
+    # Drop evidence-only INVALID markers; other failures stay.
+    reason = out.get("invalid_reason")
+    if isinstance(reason, str) and reason.startswith("evidence_"):
+        out.pop("invalid_reason", None)
+        out["invalid"] = False
+    if isinstance(out.get("structural"), dict):
+        failures = [
+            f
+            for f in (out["structural"].get("failures") or [])
+            if f != "evidence_pending_finalize"
+        ]
+        structural = dict(out["structural"])
+        structural["failures"] = failures
+        if not failures:
+            structural["passed"] = True
+        out["structural"] = structural
+    return out
 
 
 # Evaluator S1: fastchess prints LLR to 2 decimals; ITP approx error ~6e-4.
@@ -1623,9 +1800,12 @@ def run_match(
     )
     allow_export = refuse_export is None
     export_skip_reason = refuse_export
-    # L-b: unregistered INVALID runs must never export a PGN (exploratory etc.).
+    # L1/L-b: unregistered INVALID (structural, post, or SPRT) must not export.
+    # sprt_force_invalid is already known here (final verdict inputs).
     unregistered_invalid = (not registered) and (
-        (not bool(structural.passed)) or (not bool(post.get("ok")))
+        (not bool(structural.passed))
+        or (not bool(post.get("ok")))
+        or bool(sprt_force_invalid)
     )
     if unregistered_invalid:
         allow_export = False
@@ -1693,12 +1873,24 @@ def run_match(
         )
         structural.passed = False
 
+    # Dual-write: registered export stays INVALID until evidence is FINALIZED.
+    evidence_pending = bool(
+        registered
+        and pgn_meta.get("evidence_status") == EVIDENCE_STATUS_PENDING
+    )
+    if evidence_pending:
+        structural.failures.append("evidence_pending_finalize")
+        structural.passed = False
+        gsprt_sum["decision"] = "invalid_run"
+        gsprt_sum["stopped_reason"] = "evidence_pending_finalize"
+
     usable = (
         bool(structural.passed)
         and bool(post["ok"])
         and not zst_verify_failed
         and not pgn_export_missing
         and not export_refused
+        and not evidence_pending
     )
     if not usable:
         gsprt_sum["decision"] = "invalid_run"

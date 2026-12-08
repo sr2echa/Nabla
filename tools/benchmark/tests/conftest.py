@@ -1,10 +1,13 @@
-"""L2′: redirect live harness dirs; T1/M2: isolate PGN store from the real mount."""
+"""L2′: redirect live harness dirs; T1/M1/M2: isolate PGN store from the real mount."""
 
 from __future__ import annotations
 
+import builtins
+import io
 import os
 import pathlib
 import sys
+from typing import Any, Callable
 
 import pytest
 
@@ -17,15 +20,46 @@ _REAL_STORE_MOUNT = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
 
 _SESSION_VIOLATIONS: list[str] = []
 _AUDIT_HOOK_INSTALLED = False
+_FS_WRAP_INSTALLED = False
+
+# When set (meta-probes), the guard watches this fake prefix instead of the real
+# store, so probes never need a real syscall against the production path.
+_GUARD_PREFIX_OVERRIDE: str | None = None
 
 
-def _is_real_store_path(path: object) -> bool:
-    text = os.fspath(path) if not isinstance(path, str) else path
+def _guard_prefixes() -> tuple[str, str]:
+    if _GUARD_PREFIX_OVERRIDE:
+        p = os.path.normpath(_GUARD_PREFIX_OVERRIDE)
+        return p, p
+    return _REAL_STORE_MOUNT, _REAL_PGN_EXPORT
+
+
+def _is_guarded_store_path(path: object) -> bool:
+    try:
+        text = os.fspath(path) if not isinstance(path, str) else path
+    except TypeError:
+        return False
     text = os.path.normpath(os.path.expanduser(text))
-    if text == _REAL_PGN_EXPORT or text == _REAL_STORE_MOUNT:
+    mount, pgn = _guard_prefixes()
+    if text == pgn or text == mount:
         return True
-    return text.startswith(_REAL_STORE_MOUNT + os.sep)
+    return text.startswith(mount + os.sep)
 
+
+def _record_and_raise(via: str, path: object) -> None:
+    msg = f"guard:{via}:{path}"
+    _SESSION_VIOLATIONS.append(msg)
+    raise RuntimeError(
+        f"session store guard: FS touch of registered path via {via}: {path}"
+    )
+
+
+def _check_path(via: str, path: object) -> None:
+    if path is not None and _is_guarded_store_path(path):
+        _record_and_raise(via, path)
+
+
+# --- Audit hook backstop (events that still fire) ---------------------------------
 
 _AUDIT_PATH_EVENTS = frozenset(
     {
@@ -46,32 +80,106 @@ _AUDIT_PATH_EVENTS = frozenset(
 
 
 def _audit_store_guard(event: str, args: tuple) -> None:
-    """M-b: process-wide audit hook — any FS touch under the registered store fails."""
     if event not in _AUDIT_PATH_EVENTS or not args:
         return
-    candidates: list[object] = []
-    if event == "os.rename":
-        candidates.extend(args[:2])
-    else:
-        candidates.append(args[0])
+    candidates: list[object] = list(args[:2]) if event == "os.rename" else [args[0]]
     for path in candidates:
         if path is None:
             continue
         try:
-            if _is_real_store_path(path):
-                msg = f"audit:{event}:{path}"
-                _SESSION_VIOLATIONS.append(msg)
-                raise RuntimeError(
-                    "session store guard: FS touch of registered path via "
-                    f"{event}: {path}"
-                )
+            if _is_guarded_store_path(path):
+                _record_and_raise(f"audit:{event}", path)
         except (TypeError, ValueError):
             continue
 
 
+def _wrap_os_fn(name: str, orig: Callable[..., Any]) -> Callable[..., Any]:
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        if args:
+            _check_path(f"os.{name}", args[0])
+        if name == "rename" and len(args) > 1:
+            _check_path(f"os.{name}", args[1])
+        return orig(*args, **kwargs)
+
+    wrapped.__name__ = getattr(orig, "__name__", name)
+    wrapped.__wrapped__ = orig  # type: ignore[attr-defined]
+    return wrapped
+
+
+def _wrap_path_method(name: str, orig: Callable[..., Any]) -> Callable[..., Any]:
+    def wrapped(self: pathlib.Path, *args: Any, **kwargs: Any) -> Any:
+        _check_path(f"Path.{name}", self)
+        return orig(self, *args, **kwargs)
+
+    wrapped.__name__ = getattr(orig, "__name__", name)
+    wrapped.__wrapped__ = orig  # type: ignore[attr-defined]
+    return wrapped
+
+
+def _install_fs_wrappers() -> None:
+    """M1: wrap os.* and pathlib methods so guarded paths abort before the syscall."""
+    global _FS_WRAP_INSTALLED
+    if _FS_WRAP_INSTALLED:
+        return
+    for name in (
+        "stat",
+        "lstat",
+        "access",
+        "listdir",
+        "scandir",
+        "mkdir",
+        "makedirs",
+        "remove",
+        "unlink",
+        "rmdir",
+        "rename",
+    ):
+        if hasattr(os, name):
+            setattr(os, name, _wrap_os_fn(name, getattr(os, name)))
+
+    _orig_open = builtins.open
+
+    def _open_guarded(file, *args, **kwargs):  # noqa: ANN001
+        _check_path("builtins.open", file)
+        return _orig_open(file, *args, **kwargs)
+
+    builtins.open = _open_guarded  # type: ignore[assignment]
+
+    if hasattr(io, "open"):
+        _orig_io_open = io.open
+
+        def _io_open_guarded(file, *args, **kwargs):  # noqa: ANN001
+            _check_path("io.open", file)
+            return _orig_io_open(file, *args, **kwargs)
+
+        io.open = _io_open_guarded  # type: ignore[assignment]
+
+    for name in (
+        "stat",
+        "lstat",
+        "exists",
+        "is_dir",
+        "is_file",
+        "is_symlink",
+        "resolve",
+        "iterdir",
+        "mkdir",
+        "open",
+    ):
+        if hasattr(pathlib.Path, name):
+            setattr(
+                pathlib.Path,
+                name,
+                _wrap_path_method(name, getattr(pathlib.Path, name)),
+            )
+    _FS_WRAP_INSTALLED = True
+
+
 def pytest_configure(config: pytest.Config) -> None:
-    """Install the store audit hook as early as possible (session start)."""
+    """Install store guards as early as possible (session start)."""
     global _AUDIT_HOOK_INSTALLED
+    os.environ.setdefault("NABLA_HARNESS_TEST_MODE", "1")
+    _install_fs_wrappers()
     if not _AUDIT_HOOK_INSTALLED:
         sys.addaudithook(_audit_store_guard)
         _AUDIT_HOOK_INSTALLED = True
@@ -79,7 +187,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def _session_forbid_real_pgn_store():
-    """M2/M-b: any real-store resolution/touch fails the whole session."""
+    """Any real-store resolution/touch fails the whole session."""
     yield
     if _SESSION_VIOLATIONS:
         pytest.exit(
@@ -117,11 +225,11 @@ def _redirect_harness_live_dirs(tmp_path: pathlib.Path, monkeypatch: pytest.Monk
 
 @pytest.fixture(autouse=True)
 def _isolate_registered_pgn_store(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    """T1/M1/M2: every test uses a tmp store; real path resolution fails the session.
+    """Every test uses a tmp store; real path resolution fails the session.
 
     Sets module-level ``_STORE_ROOT_OVERRIDE`` and ``DEFAULT_PGN_EXPORT_DIR`` via
-    monkeypatch (never env vars). Guards resolvers so any real registered path
-    string fails immediately and is recorded for the session finalizer.
+    monkeypatch (never env vars). Sets ``NABLA_HARNESS_TEST_MODE=1`` so production
+    code refuses the hard-coded registered prefix lexically.
     """
     import harness.match as match_mod
     import run_harness as rh
@@ -129,19 +237,17 @@ def _isolate_registered_pgn_store(tmp_path: pathlib.Path, monkeypatch: pytest.Mo
     mount = tmp_path / "pgn_store_mount"
     mount.mkdir()
     standin_pgn = mount / "nabla" / "pgn"
-    # Module-level override only — production never reads env for the store root.
     monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
     monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", standin_pgn)
-    # Clear any leftover export-dir env so unregistered tests stay explicit.
+    monkeypatch.setenv(match_mod.HARNESS_TEST_MODE_ENV, "1")
     monkeypatch.delenv(match_mod.PGN_EXPORT_DIR_ENV, raising=False)
-    # Inject remains available for run_match(inject=…) — not a store override.
     monkeypatch.setenv(match_mod.HARNESS_TEST_INJECT_ENV, "1")
 
-    standin = str(mount.resolve())
+    standin = str(os.path.normpath(os.path.abspath(str(mount))))
 
     def _forbid_real(path: pathlib.Path, via: str) -> None:
         text = str(pathlib.Path(path))
-        if _is_real_store_path(text) and not text.startswith(standin):
+        if _is_guarded_store_path(text) and not text.startswith(standin):
             msg = f"test touched registered store path via {via}: {path}"
             _SESSION_VIOLATIONS.append(msg)
             raise AssertionError(msg)
