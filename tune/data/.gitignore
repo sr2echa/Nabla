@@ -1,5 +1,8 @@
-# Full EPDs are large; only manifest.json and sample_20k.epd are committed.
+# Full EPDs are large; commit sample_20k.epd + suite_1k.epd + manifest.json.
 *.epd
 !sample_20k.epd
+!suite_1k.epd
 candidates.raw.epd
 manifest_partial.json
+exclusion_fens.txt
+exp6_exclusion_fens.txt
