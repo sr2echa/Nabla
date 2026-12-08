@@ -1,0 +1,24 @@
+{
+  "notes": "Once-shuffled books are generated under tools/bench-bin/ (gitignored). Do not commit .shuf files. Regeneration must reproduce these SHA256 digests bit-for-bit from the locked seeds and source SHA256s.",
+  "generator": "tools/benchmark/harness/book.py",
+  "books": {
+    "8moves_v3": {
+      "source": "8moves_v3.pgn",
+      "source_sha256": "5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e",
+      "source_n": 34700,
+      "shuffle_seed": 20261208,
+      "shuffled": "8moves_v3.pgn.shuf",
+      "shuffled_sha256": "0a6876c64275bb3127ca5880e357c9cdaca32bfccb8b22ce2c688d0117ac2115",
+      "order_sha256": "2b4e4d543c32dbda7c4e902465b860f241e1599a52dcc998efdca56c0a342d22"
+    },
+    "noob_3moves": {
+      "source": "noob_3moves.epd",
+      "source_sha256": "2011193b4854e9a8cfdc05312ca2dbaffa6ceae3abbdee20e2ead2a18a603347",
+      "source_n": 150932,
+      "shuffle_seed": 20261208,
+      "shuffled": "noob_3moves.epd.shuf",
+      "shuffled_sha256": "f3194cdd0521a900a7af68a83d82b6c14cd46ce603e1f202dfe038f6eea14ab8",
+      "order_sha256": "1a05136a509c7b81ba83c6866f570cfda1cc7e69c32ad3a7a17d4a10f54ad75e"
+    }
+  }
+}

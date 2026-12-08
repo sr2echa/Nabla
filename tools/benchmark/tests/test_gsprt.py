@@ -126,15 +126,126 @@ def test_confirmatory_refuses_random_order() -> None:
         assert "N-D" in str(exc)
     assert_no_wrap(start_1based=34201, rounds=500, slice_end=34700)
     try:
-        assert_no_wrap(start_1based=34201, rounds=501, slice_end=34700)
-        raise AssertionError("expected wrap refuse")
-    except RuntimeError:
-        pass
-    try:
         assert_h5_rounds(34201)
         raise AssertionError("expected H5 cap refuse")
     except RuntimeError:
         pass
+
+
+def test_refuses_start_rounds_past_slice_end() -> None:
+    """Harness must refuse start+rounds-1 > slice_end (no wrap)."""
+    from harness.book import assert_no_wrap
+
+    assert_no_wrap(start_1based=1, rounds=34200, slice_end=34200)
+    assert_no_wrap(start_1based=34201, rounds=500, slice_end=34700)
+    try:
+        assert_no_wrap(start_1based=34201, rounds=501, slice_end=34700)
+        raise AssertionError("expected refuse for start+rounds-1 > slice_end")
+    except RuntimeError as exc:
+        assert "no-wrap" in str(exc)
+    try:
+        assert_no_wrap(start_1based=20001, rounds=28001, slice_end=48000)
+        raise AssertionError("expected refuse")
+    except RuntimeError as exc:
+        assert "no-wrap" in str(exc)
+
+
+def test_post_run_validator_rejects_time_forfeit() -> None:
+    """Synthetic time forfeit ⇒ post_run_validate ok=False; harness exits non-zero."""
+    import tempfile
+
+    from harness.match import post_run_validate
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    pgn = td / "forfeit.pgn"
+    pgn.write_text(
+        '[Event "t"]\n[White "A"]\n[Black "B"]\n[Result "0-1"]\n\n'
+        "1. e4 e5 2. Nf3 {White forfeits on time} 0-1\n\n"
+        '[Event "t"]\n[White "B"]\n[Black "A"]\n[Result "1-0"]\n\n'
+        "1. e4 e5 1-0\n",
+        encoding="utf-8",
+    )
+    post = post_run_validate(
+        pgn_path=pgn,
+        engine_log="",
+        move_rows=[],
+        expected_level=1,
+        opening_start_1based=1,
+    )
+    assert post["ok"] is False
+    assert post["time_forfeit_count"] >= 1
+    assert post["invalid_reason"] == "time_forfeit"
+    assert 1 in post["time_forfeit_opening_indices"]
+    # Mirror run_match: invalid post-run raises → non-zero process exit.
+    try:
+        if not post["ok"]:
+            raise RuntimeError(
+                f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
+                f"time_forfeits={post['time_forfeit_count']}"
+            )
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as exc:
+        assert "time_forfeit" in str(exc)
+
+
+def test_post_run_validator_rejects_l2_to_l1_demotion() -> None:
+    """Synthetic L2→L1 demotion in move log ⇒ post_run_validate ok=False."""
+    from harness.match import post_run_validate
+
+    rows = [
+        {
+            "engine": "A",
+            "position": "startpos",
+            "level": 1,  # demotion while expected Level 2
+            "param_hash": "abc",
+            "evaluations": 1,
+            "nodes": 1,
+            "seldepth": 1,
+            "budget_exhausted": False,
+        }
+    ]
+    post = post_run_validate(
+        pgn_path=pathlib.Path("/nonexistent.pgn"),
+        engine_log="",
+        move_rows=rows,
+        expected_level=2,
+        opening_start_1based=1,
+    )
+    assert post["ok"] is False
+    assert post["l2_to_l1_demotion_count"] == 1
+    assert post["invalid_reason"] == "l2_to_l1_demotion"
+    try:
+        if not post["ok"]:
+            raise RuntimeError(
+                f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
+                f"l2_to_l1_demotions={post['l2_to_l1_demotion_count']}"
+            )
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as exc:
+        assert "l2_to_l1_demotion" in str(exc)
+
+
+def test_shuffle_lock_sha256_constants() -> None:
+    """Locked seeds + expected shuffled SHA256s are present and consistent."""
+    from harness.book import load_shuffle_lock
+    from harness.registration import (
+        BOOK_8MOVES_SHA256,
+        BOOK_8MOVES_SHUF_SHA256,
+        BOOK_NOOB_SHA256,
+        BOOK_NOOB_SHUF_SHA256,
+    )
+
+    lock = load_shuffle_lock()
+    m8 = lock["books"]["8moves_v3"]
+    mn = lock["books"]["noob_3moves"]
+    assert m8["shuffle_seed"] == 20261208
+    assert mn["shuffle_seed"] == 20261208
+    assert m8["source_sha256"] == BOOK_8MOVES_SHA256
+    assert mn["source_sha256"] == BOOK_NOOB_SHA256
+    assert m8["shuffled_sha256"] == BOOK_8MOVES_SHUF_SHA256
+    assert mn["shuffled_sha256"] == BOOK_NOOB_SHUF_SHA256
+    assert len(m8["shuffled_sha256"]) == 64
+    assert len(mn["shuffled_sha256"]) == 64
 
 
 def test_ava_prime_pass_criteria() -> None:

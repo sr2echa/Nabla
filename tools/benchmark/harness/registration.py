@@ -46,6 +46,9 @@ BOOK_8MOVES_N = 34_700
 BOOK_NOOB_N = 150_932
 BOOK_8MOVES_SHUFFLE_SEED = 20261208
 BOOK_NOOB_SHUFFLE_SEED = 20261208
+# Once-shuffled digests (locked in book_shuffle.lock.json; do not commit .shuf).
+BOOK_8MOVES_SHUF_SHA256 = "0a6876c64275bb3127ca5880e357c9cdaca32bfccb8b22ce2c688d0117ac2115"
+BOOK_NOOB_SHUF_SHA256 = "f3194cdd0521a900a7af68a83d82b6c14cd46ce603e1f202dfe038f6eea14ab8"
 
 # Slices (1-based, order=sequential). fastchess 1.8.3 start= is 1-based.
 FASTCHESS_START_INDEXING = "1-based"
@@ -72,6 +75,7 @@ BOOK_PARTITION = {
         "n": BOOK_8MOVES_N,
         "shuffle_seed": BOOK_8MOVES_SHUFFLE_SEED,
         "shuffled": "8moves_v3.pgn.shuf",
+        "shuffled_sha256": BOOK_8MOVES_SHUF_SHA256,
         "h5": {
             "order": "sequential",
             "start": 1,
@@ -96,6 +100,7 @@ BOOK_PARTITION = {
         "n": BOOK_NOOB_N,
         "shuffle_seed": BOOK_NOOB_SHUFFLE_SEED,
         "shuffled": "noob_3moves.epd.shuf",
+        "shuffled_sha256": BOOK_NOOB_SHUF_SHA256,
         "ava_prime": {
             "order": "sequential",
             "start": AVA_PRIME_START,

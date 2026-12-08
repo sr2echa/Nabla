@@ -36,15 +36,18 @@ nodes=1000000000
 ## Opening partition (1-based `start=`)
 
 Shuffle each source **once** with a recorded seed; **never edit** shuffled files.
+Seeds and expected shuffled digests live in
+[`tools/benchmark/harness/book_shuffle.lock.json`](../../tools/benchmark/harness/book_shuffle.lock.json);
+regeneration must reproduce those SHA256s. Do **not** commit `.shuf` files.
 
-| Book | SHA256 (source) | Use | `start` | rounds |
-| --- | --- | ---: | ---: | ---: |
-| `8moves_v3.pgn` | `5835239f…d17e` | H5 | 1 | `N≤34200` (refuse above → stop, report to PL) |
-| same shuffle | | σ_pg | 34201 | 500 |
-| `noob_3moves.epd` | `2011193b…3347` (150 932 pos) | A-vs-A′ | 1 | `≤20000` |
-| same shuffle | | exploratory nElo [0,5] α=β=0.05 | 20001 | 28000 |
+| Book | SHA256 (source) | Shuffle seed | SHA256 (shuffled) | Use | `start` | rounds |
+| --- | --- | ---: | --- | --- | ---: | ---: |
+| `8moves_v3.pgn` | `5835239f…d17e` | `20261208` | `0a6876c6…2115` | H5 | 1 | `N≤34200` (refuse above → stop, report to PL) |
+| same shuffle | | | | σ_pg | 34201 | 500 |
+| `noob_3moves.epd` | `2011193b…3347` (150 932 pos) | `20261208` | `f3194cdd…4ab8` | A-vs-A′ | 1 | `≤20000` |
+| same shuffle | | | | exploratory nElo [0,5] α=β=0.05 | 20001 | 28000 |
 
-Assert `start + rounds − 1 ≤ slice_end`. **fastchess 1.8.3 `start=` is 1-based**
+Assert `start + rounds − 1 ≤ slice_end` (harness refuses overflow). **fastchess 1.8.3 `start=` is 1-based**
 (default 1; `start=0` rejected).
 
 FEN-disjoint check (`board+stm+castling+ep`): 8moves terminal positions vs noob —

@@ -16,14 +16,13 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
-from harness.book import shuffle_epd_book, shuffle_pgn_book  # noqa: E402
+from harness.book import generate_locked_shuffles  # noqa: E402
 from harness.config import (  # noqa: E402
     AVA_PRIME_BASE_MILLI,
     AVA_PRIME_PARAM,
     BASE_SEED,
-    BOOK_8MOVES,
+    BIN_DIR,
     BOOK_8MOVES_SHUF,
-    BOOK_NOOB,
     BOOK_NOOB_SHUF,
     NABLA,
     PRIMARY_NODES,
@@ -37,17 +36,11 @@ from harness.registration import (  # noqa: E402
     AVA_PRIME_MAX_ROUNDS,
     AVA_PRIME_START,
     BOOK_8MOVES_N,
-    BOOK_8MOVES_SHA256,
-    BOOK_8MOVES_SHUFFLE_SEED,
-    BOOK_NOOB_N,
-    BOOK_NOOB_SHA256,
-    BOOK_NOOB_SHUFFLE_SEED,
     EXPLORATORY_NELO_ROUNDS,
     EXPLORATORY_NELO_START,
     H5_SPRT,
     SIGMA_ROUNDS,
     SIGMA_START,
-    load_h5_build,
     registration_manifest,
     require_h5_ready,
 )
@@ -69,30 +62,11 @@ def _ensure_nabla() -> None:
 
 
 def _ensure_shuffles() -> None:
-    if not BOOK_8MOVES_SHUF.exists():
-        meta = shuffle_pgn_book(
-            BOOK_8MOVES,
-            BOOK_8MOVES_SHUF,
-            BOOK_8MOVES_SHUFFLE_SEED,
-            expected_n=BOOK_8MOVES_N,
-            expected_sha256=BOOK_8MOVES_SHA256,
-        )
-        RES_DIR.mkdir(parents=True, exist_ok=True)
-        (RES_DIR / "book_shuffle_meta_8moves.json").write_text(
-            json.dumps(meta, indent=2), encoding="utf-8"
-        )
-    if not BOOK_NOOB_SHUF.exists():
-        meta = shuffle_epd_book(
-            BOOK_NOOB,
-            BOOK_NOOB_SHUF,
-            BOOK_NOOB_SHUFFLE_SEED,
-            expected_n=BOOK_NOOB_N,
-            expected_sha256=BOOK_NOOB_SHA256,
-        )
-        RES_DIR.mkdir(parents=True, exist_ok=True)
-        (RES_DIR / "book_shuffle_meta_noob.json").write_text(
-            json.dumps(meta, indent=2), encoding="utf-8"
-        )
+    meta = generate_locked_shuffles(bin_dir=BIN_DIR, force=False, which="all")
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    (RES_DIR / "book_shuffle_generate.json").write_text(
+        json.dumps(meta, indent=2), encoding="utf-8"
+    )
 
 
 def cmd_provision(_: argparse.Namespace) -> None:
@@ -149,51 +123,20 @@ def cmd_show_registration(_: argparse.Namespace) -> None:
 
 
 def cmd_shuffle_book(args: argparse.Namespace) -> None:
-    which = args.book
-    if which in ("8moves", "all"):
-        if not BOOK_8MOVES.exists():
-            raise SystemExit(f"missing {BOOK_8MOVES}")
-        if BOOK_8MOVES_SHUF.exists() and not args.force:
-            print(f"exists {BOOK_8MOVES_SHUF} (pass --force after deleting to re-shuffle)")
-        else:
-            if args.force and BOOK_8MOVES_SHUF.exists():
-                BOOK_8MOVES_SHUF.unlink()
-                meta_p = BOOK_8MOVES_SHUF.with_suffix(BOOK_8MOVES_SHUF.suffix + ".meta.json")
-                meta_p.unlink(missing_ok=True)
-            meta = shuffle_pgn_book(
-                BOOK_8MOVES,
-                BOOK_8MOVES_SHUF,
-                BOOK_8MOVES_SHUFFLE_SEED,
-                expected_n=BOOK_8MOVES_N,
-                expected_sha256=BOOK_8MOVES_SHA256,
-            )
-            print(json.dumps(meta, indent=2))
-            RES_DIR.mkdir(parents=True, exist_ok=True)
-            (RES_DIR / "book_shuffle_meta_8moves.json").write_text(
-                json.dumps(meta, indent=2), encoding="utf-8"
-            )
-    if which in ("noob", "all"):
-        if not BOOK_NOOB.exists():
-            raise SystemExit(f"missing {BOOK_NOOB}")
-        if BOOK_NOOB_SHUF.exists() and not args.force:
-            print(f"exists {BOOK_NOOB_SHUF} (pass --force after deleting to re-shuffle)")
-        else:
-            if args.force and BOOK_NOOB_SHUF.exists():
-                BOOK_NOOB_SHUF.unlink()
-                meta_p = BOOK_NOOB_SHUF.with_suffix(BOOK_NOOB_SHUF.suffix + ".meta.json")
-                meta_p.unlink(missing_ok=True)
-            meta = shuffle_epd_book(
-                BOOK_NOOB,
-                BOOK_NOOB_SHUF,
-                BOOK_NOOB_SHUFFLE_SEED,
-                expected_n=BOOK_NOOB_N,
-                expected_sha256=BOOK_NOOB_SHA256,
-            )
-            print(json.dumps(meta, indent=2))
-            RES_DIR.mkdir(parents=True, exist_ok=True)
-            (RES_DIR / "book_shuffle_meta_noob.json").write_text(
-                json.dumps(meta, indent=2), encoding="utf-8"
-            )
+    meta = generate_locked_shuffles(bin_dir=BIN_DIR, force=args.force, which=args.book)
+    print(json.dumps(meta, indent=2))
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    (RES_DIR / "book_shuffle_generate.json").write_text(
+        json.dumps(meta, indent=2), encoding="utf-8"
+    )
+    for name, info in meta["books"].items():
+        path = pathlib.Path(info["dest"])
+        size = path.stat().st_size if path.exists() else info.get("bytes")
+        print(
+            f"{name}: sha256={info.get('book_sha256')} bytes={size} "
+            f"verified_existing={info.get('verified_existing', False)}",
+            file=sys.stderr,
+        )
 
 
 def cmd_check_book_disjoint(_: argparse.Namespace) -> None:
