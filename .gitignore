@@ -9,6 +9,7 @@
 /tools/baselines/target
 /benchmarks/raw
 /benchmarks/harness/artifacts/
+/benchmarks/harness/runs/
 /benchmarks/harness/**/*.pgn
 /benchmarks/harness/**/*.pgn.zst
 /benchmarks/harness/**/*.log

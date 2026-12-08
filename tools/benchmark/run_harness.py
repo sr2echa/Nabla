@@ -26,11 +26,12 @@ from harness.config import (  # noqa: E402
     NABLA,
     PRIMARY_NODES,
     RES_DIR,
+    RUN_DIR,
     SECOND_BOOK,
     nabla_engine,
     require_fastchess_183,
 )
-from harness.match import run_match, supersede_existing_usable  # noqa: E402
+from harness.match import finalize_run_outcome, run_match  # noqa: E402
 from harness.registration import (  # noqa: E402
     AVA_PRIME_DIAGNOSTIC,
     AVA_PRIME_MAX_ROUNDS,
@@ -47,10 +48,7 @@ from harness.registration import (  # noqa: E402
     registration_manifest,
     require_h5_ready,
 )
-from harness.a2_allowlist import (  # noqa: E402
-    ensure_no_stale_success_beside_invalid,
-    require_a2_allowlisted_perturbation,
-)
+from harness.a2_allowlist import require_a2_allowlisted_perturbation  # noqa: E402
 from harness.move_diff import measure_move_diff_frac  # noqa: E402
 from harness.recompute_h5_p90 import recommend_rounds  # noqa: E402
 from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml, sigma_spread_ok  # noqa: E402
@@ -298,42 +296,42 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
 
 
 def _write_sigma_invalid(reason: str, *, extra: dict | None = None) -> None:
-    """Write INVALID σ and supersede every usable path for the sigma_pg_L1 tag."""
-    # Removed _forbid_sha_mismatch_for_judging: after dropping
-    # --allow-fastchess-sha-mismatch from σ/H5/A′ argparse, that helper was
-    # unreachable (getattr always False). Exploratory still has the flag and
-    # does not use a forbid helper.
-    superseded = supersede_existing_usable(
-        "sigma_pg_L1", RES_DIR, ART_DIR / "sigma_pg_L1"
-    )
+    """Write INVALID σ under RUN_DIR + artifacts; supersede any older usable (N1)."""
     payload = {
         "usable": False,
         "stand_in": False,
         "not_for_N": True,
         "invalid": True,
         "invalid_reason": reason,
-        "superseded_usable_outputs": superseded,
         **(extra or {}),
     }
     body = json.dumps(payload, indent=2) + "\n"
-    RES_DIR.mkdir(parents=True, exist_ok=True)
-    (ART_DIR / "sigma_pg_L1").mkdir(parents=True, exist_ok=True)
-    (RES_DIR / "sigma_pg_L1.INVALID.json").write_text(body, encoding="utf-8")
+    superseded = finalize_run_outcome(
+        "sigma_pg_L1",
+        RUN_DIR,
+        ART_DIR / "sigma_pg_L1",
+        usable=False,
+        body=body,
+    )
+    payload["superseded_usable_outputs"] = superseded
+    # Rewrite with superseded list included.
+    body = json.dumps(payload, indent=2) + "\n"
+    (RUN_DIR / "sigma_pg_L1.INVALID.json").write_text(body, encoding="utf-8")
     (ART_DIR / "sigma_pg_L1" / "sigma_pg_L1.INVALID.json").write_text(
         body, encoding="utf-8"
     )
-    # Prefer INVALID: never leave a usable sibling beside it.
-    ensure_no_stale_success_beside_invalid(RES_DIR, "sigma_pg_L1")
-    ensure_no_stale_success_beside_invalid(ART_DIR / "sigma_pg_L1", "sigma_pg_L1")
     print(json.dumps(payload, indent=2))
 
 
 def _write_sigma_usable(stats: dict) -> None:
     body = json.dumps(stats, indent=2) + "\n"
-    RES_DIR.mkdir(parents=True, exist_ok=True)
-    (ART_DIR / "sigma_pg_L1").mkdir(parents=True, exist_ok=True)
-    (RES_DIR / "sigma_pg_L1.json").write_text(body, encoding="utf-8")
-    (ART_DIR / "sigma_pg_L1" / "sigma_pg_L1.json").write_text(body, encoding="utf-8")
+    finalize_run_outcome(
+        "sigma_pg_L1",
+        RUN_DIR,
+        ART_DIR / "sigma_pg_L1",
+        usable=True,
+        body=body,
+    )
 
 
 def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
@@ -403,38 +401,33 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         extra_options={key: prime_milli},
     )
     tag = f"ava_prime_L{lvl}"
-    try:
-        r = run_match(
-            tag=tag,
-            eng_a=a,
-            eng_b=b,
-            level=lvl,
-            book=SECOND_BOOK,
-            seed=BASE_SEED + 100 + lvl,
-            rounds=rounds,
-            elo0=0.0,
-            elo1=5.0,
-            alpha=0.05,
-            beta=0.05,
-            elo_model="normalized",
-            label="diagnostic_ava_prime",
-            opening_order="sequential",
-            opening_start_1based=AVA_PRIME_START,
-            slice_end=AVA_PRIME_MAX_ROUNDS,
-            confirmatory=False,
-            expected_param_hash=ph_base,
-            expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
-            do_replay=True,
-            replay_min_positions=1000,
-            nodes_only=True,
-            require_param_hash_divergence=True,
-            require_fastchess_183_gate=True,
-            allow_fastchess_sha_mismatch=False,
-        )
-    finally:
-        # Never leave a stale success JSON beside INVALID (short/failed A′).
-        ensure_no_stale_success_beside_invalid(RES_DIR, tag)
-        ensure_no_stale_success_beside_invalid(ART_DIR / tag, tag)
+    r = run_match(
+        tag=tag,
+        eng_a=a,
+        eng_b=b,
+        level=lvl,
+        book=SECOND_BOOK,
+        seed=BASE_SEED + 100 + lvl,
+        rounds=rounds,
+        elo0=0.0,
+        elo1=5.0,
+        alpha=0.05,
+        beta=0.05,
+        elo_model="normalized",
+        label="diagnostic_ava_prime",
+        opening_order="sequential",
+        opening_start_1based=AVA_PRIME_START,
+        slice_end=AVA_PRIME_MAX_ROUNDS,
+        confirmatory=False,
+        expected_param_hash=ph_base,
+        expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
+        do_replay=True,
+        replay_min_positions=1000,
+        nodes_only=True,
+        require_param_hash_divergence=True,
+        require_fastchess_183_gate=True,
+        allow_fastchess_sha_mismatch=False,
+    )
     sigma = sigma_pg_from_ptnml(r["gsprt"]["ptnml"])["sigma_pg"]
     occupied = sum(1 for c in r["gsprt"]["ptnml"] if c > 0)
     llr = r["gsprt"].get("llr")
@@ -476,19 +469,12 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         **ident,
     }
     print(json.dumps(report, indent=2))
-    RES_DIR.mkdir(parents=True, exist_ok=True)
     stem = f"validate_ava_prime_L{lvl}"
+    body = json.dumps(report, indent=2) + "\n"
+    # Live report under RUN_DIR only (committed validate_ava_prime_L*.json are stand-ins).
+    finalize_run_outcome(stem, RUN_DIR, usable=not fails, body=body)
     if fails:
-        (RES_DIR / f"{stem}.INVALID.json").write_text(
-            json.dumps(report, indent=2) + "\n", encoding="utf-8"
-        )
-        ensure_no_stale_success_beside_invalid(RES_DIR, stem)
-        ensure_no_stale_success_beside_invalid(RES_DIR, tag)
-        ensure_no_stale_success_beside_invalid(ART_DIR / tag, tag)
         raise SystemExit("A-vs-A′ diagnostic failed pass criteria")
-    (RES_DIR / f"{stem}.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
-    )
 
 
 def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:

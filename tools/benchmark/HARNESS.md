@@ -14,9 +14,28 @@ and [`docs/research/amendment-A2.md`](../../docs/research/amendment-A2.md).
 | Determinism | `python3 tools/benchmark/run_harness.py validate-determinism` |
 | A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param Param_mu_n --perturb-milli 3 --min-move-diff-frac 0.02 --expected-harness-sha $(git rev-parse HEAD)` (Amendment A2 allowlist only; active-perturbation check on the same 1,500 pre-check positions) |
 | σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
-| Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/sigma_pg_L1.json` |
+| Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/runs/sigma_pg_L1.json` |
 | H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
 | Exploratory nElo | `python3 tools/benchmark/run_harness.py run-exploratory-nelo --tuned PATH/to/tuned.uci` (noob `start=20001` `-rounds 28000`, nElo `[0,5]`, `α=β=0.05`; tuned vs baseline) |
+
+## Output layout (N1)
+
+Committed JSON under `benchmarks/harness/*.json` (for example
+`ava_prime_L1.json`, `validate_ava_prime_L1.json`, `sigma_pg_L0.json`) are
+**stand-ins / fixtures** only. Live A′/σ/H5/exploratory runs **must not**
+rewrite them: that would dirty the worktree and the next σ/H5/A′ dirty-tree
+check would refuse.
+
+| Kind | Path | Tracked? |
+| --- | --- | --- |
+| Committed stand-ins | `benchmarks/harness/<tag>.json` | yes (leave alone) |
+| Live run results | `benchmarks/harness/runs/<tag>.json` or `.INVALID.json` | no (gitignored) |
+| Per-run artifacts (pgn/log/…) | `benchmarks/harness/artifacts/<tag>/` | no (gitignored) |
+| Superseded prior outcomes | `…/<tag>.superseded-<timestamp>.json` | no (gitignored) |
+
+Supersession is **order-aware and symmetric** (`finalize_run_outcome`): a success
+moves an older INVALID aside; an INVALID moves an older success aside. Nothing
+is deleted. Writers refuse to modify a git-tracked path.
 
 `--tuned` is **required** for `measure-sigma-pg`, `run-h5`, and
 `run-exploratory-nelo` (live Nabla `uci` Param_* catalog; integer milli only).
@@ -39,9 +58,8 @@ confirms the `Param_mu_n` +3 change is live on the pre-check positions; it is
 under §9.5. σ records the outside-slice move-diff fraction but does **not**
 gate on it (PL 10:26); warns loudly if the fraction is 0.
 Usable σ also requires `σ_pg > 0` and ≥2 occupied pentanomial bins (checked
-before any usable JSON is written; an INVALID σ supersedes both
-`benchmarks/harness/sigma_pg_L1.json` and
-`benchmarks/harness/artifacts/sigma_pg_L1/sigma_pg_L1.json`).
+before any usable JSON is written; an INVALID σ supersedes older usable files
+under `runs/` and `artifacts/sigma_pg_L1/`).
 
 A′ sets `replay_min_positions=1000` (per engine). Unique logged positions scale
 with rounds; Evaluator measured 240 unique at `--rounds 4` (≈60/round), so the

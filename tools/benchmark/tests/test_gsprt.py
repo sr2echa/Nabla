@@ -1245,73 +1245,103 @@ def test_ava_prime_refuses_dirty_tree_and_missing_expected_sha() -> None:
         rh._harness_tree_dirty = orig
 
 
-def test_stale_success_beside_invalid_removed() -> None:
-    """Item 7: INVALID prefers over / removes stale success JSON."""
-    import tempfile
+def _tracked_porcelain() -> list[str]:
+    import subprocess
 
-    from harness.a2_allowlist import (
-        ensure_no_stale_success_beside_invalid,
-        prefer_result_json,
+    out = subprocess.check_output(
+        ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
     )
-
-    with tempfile.TemporaryDirectory() as td:
-        d = pathlib.Path(td)
-        stem = "ava_prime_L1"
-        good = d / f"{stem}.json"
-        bad = d / f"{stem}.INVALID.json"
-        good.write_text('{"usable": true}\n', encoding="utf-8")
-        bad.write_text('{"usable": false}\n', encoding="utf-8")
-        assert prefer_result_json(d, stem) == bad
-        ensure_no_stale_success_beside_invalid(d, stem)
-        assert bad.is_file()
-        assert not good.is_file()
+    # Any modified/staged/deleted tracked path (not untracked ??).
+    return [ln for ln in out.splitlines() if ln and not ln.startswith("??")]
 
 
-def test_sigma_invalid_supersedes_usable_paths_and_recompute_refuses() -> None:
-    """Items 8–10: all-draws INVALID supersedes both usable paths; recompute refuses."""
+def test_finalize_run_outcome_pass_fail_pass_and_fail_pass_fail() -> None:
+    """N1: A′ and σ pass↔fail sequences keep the last outcome; tracked tree clean."""
     import tempfile
 
     import run_harness as rh
-    from harness.config import ART_DIR, RES_DIR
+    from harness.a2_allowlist import prefer_result_json
+    from harness.config import ART_DIR, RUN_DIR
+    from harness.match import finalize_run_outcome, path_is_git_tracked
 
+    before = _tracked_porcelain()
+
+    def sequence(stem: str, *dirs: pathlib.Path, order: list[bool]) -> None:
+        for i, usable in enumerate(order):
+            body = json.dumps({"usable": usable, "seq": i, "stem": stem}) + "\n"
+            finalize_run_outcome(stem, *dirs, usable=usable, body=body)
+            cur = prefer_result_json(dirs[0], stem)
+            assert cur is not None
+            data = json.loads(cur.read_text(encoding="utf-8"))
+            assert data["usable"] is usable
+            assert data["seq"] == i
+            good = dirs[0] / f"{stem}.json"
+            bad = dirs[0] / f"{stem}.INVALID.json"
+            if usable:
+                assert good.is_file() and not bad.is_file()
+            else:
+                assert bad.is_file() and not good.is_file()
+            # Older opposite landed in superseded/.
+            supers = list(dirs[0].glob(f"{stem}.superseded-*.json"))
+            assert len(supers) >= i  # each flip (and rewrite) supersedes prior
+
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        sequence("ava_prime_L1", d, order=[True, False, True])  # pass→fail→pass
+        sequence("ava_prime_L1b", d, order=[False, True, False])  # fail→pass→fail
+
+    # σ live paths: RUN_DIR + artifacts (never tracked RES_DIR stand-ins).
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
     art = ART_DIR / "sigma_pg_L1"
-    res_good = RES_DIR / "sigma_pg_L1.json"
-    art_good = art / "sigma_pg_L1.json"
-    RES_DIR.mkdir(parents=True, exist_ok=True)
     art.mkdir(parents=True, exist_ok=True)
+    assert not path_is_git_tracked(RUN_DIR / "sigma_pg_L1.json")
 
-    good_payload = {
-        "usable": True,
-        "stand_in": False,
-        "not_for_N": False,
-        "sigma_pg": 0.12,
-        "ptnml": [10, 0, 480, 0, 10],
-        "occupied_ptnml_bins": 3,
-    }
-    # Simulate a prior good σ at both paths.
-    res_good.write_text(json.dumps(good_payload), encoding="utf-8")
-    art_good.write_text(json.dumps(good_payload), encoding="utf-8")
-    assert res_good.is_file() and art_good.is_file()
+    def sigma_write(usable: bool, seq: int) -> None:
+        if usable:
+            rh._write_sigma_usable(
+                {
+                    "usable": True,
+                    "stand_in": False,
+                    "not_for_N": False,
+                    "sigma_pg": 0.12,
+                    "seq": seq,
+                    "ptnml": [10, 0, 480, 0, 10],
+                    "occupied_ptnml_bins": 3,
+                }
+            )
+        else:
+            rh._write_sigma_invalid(
+                "fixture all-draws",
+                extra={
+                    "ptnml": [0, 0, 500, 0, 0],
+                    "sigma_pg": 0.0,
+                    "occupied_ptnml_bins": 1,
+                    "seq": seq,
+                },
+            )
 
-    # All-draws INVALID (fixture) must supersede both usable files.
-    rh._write_sigma_invalid(
-        "sigma_pg spread insufficient: sigma_pg=0.0, occupied_ptnml_bins=1 "
-        "(need sigma_pg>0 and ≥2 occupied bins)",
-        extra={"ptnml": [0, 0, 500, 0, 0], "sigma_pg": 0.0, "occupied_ptnml_bins": 1},
-    )
-    assert not res_good.is_file(), "usable RES_DIR sigma must be superseded"
-    assert not art_good.is_file(), "usable ART_DIR sigma must be superseded"
-    assert (RES_DIR / "sigma_pg_L1.INVALID.json").is_file()
-    assert (art / "sigma_pg_L1.INVALID.json").is_file()
+    for order in ([True, False, True], [False, True, False]):
+        for i, usable in enumerate(order):
+            sigma_write(usable, i)
+            cur = prefer_result_json(RUN_DIR, "sigma_pg_L1")
+            assert cur is not None
+            data = json.loads(cur.read_text(encoding="utf-8"))
+            assert data.get("usable") is usable
+            assert data.get("seq") == i
+            if usable:
+                assert (RUN_DIR / "sigma_pg_L1.json").is_file()
+                assert not (RUN_DIR / "sigma_pg_L1.INVALID.json").is_file()
+            else:
+                assert (RUN_DIR / "sigma_pg_L1.INVALID.json").is_file()
+                assert not (RUN_DIR / "sigma_pg_L1.json").is_file()
+            if i > 0:
+                assert list(RUN_DIR.glob("sigma_pg_L1.superseded-*.json"))
 
-    # recompute-h5-p90 refuses missing sigma_pg / usable!=true.
+    # recompute refuses missing sigma_pg / usable!=true / INVALID.
     p = rh.build_parser()
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
-        json.dump({"usable": True}, fh)  # missing sigma_pg
+        json.dump({"usable": True}, fh)
         missing = pathlib.Path(fh.name)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
-        json.dump({"usable": False, "sigma_pg": 0.1}, fh)
-        unusable = pathlib.Path(fh.name)
     try:
         try:
             rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(missing)]))
@@ -1319,18 +1349,12 @@ def test_sigma_invalid_supersedes_usable_paths_and_recompute_refuses() -> None:
         except SystemExit as exc:
             assert "sigma_pg" in str(exc).lower()
         try:
-            rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(unusable)]))
-            raise AssertionError("expected refuse usable!=true")
-        except SystemExit as exc:
-            assert "usable" in str(exc).lower()
-        # INVALID file on disk also refuses.
-        try:
             rh.cmd_recompute_h5_p90(
                 p.parse_args(
                     [
                         "recompute-h5-p90",
                         "--from-json",
-                        str(RES_DIR / "sigma_pg_L1.INVALID.json"),
+                        str(RUN_DIR / "sigma_pg_L1.INVALID.json"),
                     ]
                 )
             )
@@ -1339,7 +1363,31 @@ def test_sigma_invalid_supersedes_usable_paths_and_recompute_refuses() -> None:
             assert "usable" in str(exc).lower() or "invalid" in str(exc).lower()
     finally:
         missing.unlink(missing_ok=True)
-        unusable.unlink(missing_ok=True)
+
+    # Tracked stand-in must remain untouched / not appear dirty from these writes.
+    tracked_ava = ROOT / "benchmarks" / "harness" / "ava_prime_L1.json"
+    assert path_is_git_tracked(tracked_ava)
+    after = _tracked_porcelain()
+    assert after == before, f"tracked dirty delta: before={before} after={after}"
+
+
+def test_refuse_write_tracked_stand_in() -> None:
+    """N1: finalize must refuse to rewrite a committed stand-in path."""
+    from harness.match import finalize_run_outcome, path_is_git_tracked
+
+    tracked = ROOT / "benchmarks" / "harness" / "ava_prime_L1.json"
+    try:
+        finalize_run_outcome(
+            "ava_prime_L1",
+            ROOT / "benchmarks" / "harness",
+            usable=True,
+            body='{"usable":true}\n',
+        )
+        raise AssertionError("expected refuse tracked write")
+    except RuntimeError as exc:
+        assert "tracked" in str(exc).lower()
+    assert tracked.is_file()
+    assert path_is_git_tracked(tracked)
 
 
 def test_sprt_overshoot_follows_fastchess_verdict() -> None:

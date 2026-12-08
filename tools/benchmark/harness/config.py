@@ -14,6 +14,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 BIN_DIR = ROOT / "tools" / "bench-bin"
 RES_DIR = ROOT / "benchmarks" / "harness"
 ART_DIR = RES_DIR / "artifacts"
+# Live judging outputs (A′/σ/H5/exploratory). Gitignored — never rewrite tracked
+# stand-ins under RES_DIR (N1: a tracked write dirties the tree for the next run).
+RUN_DIR = RES_DIR / "runs"
 LOCKFILE = ROOT / "tools" / "benchmark" / "hashes.lock.json"
 
 NABLA = ROOT / "target" / "release" / "nabla"

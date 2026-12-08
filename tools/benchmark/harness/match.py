@@ -20,6 +20,8 @@ from .config import (
     NABLA,
     PRIMARY_NODES,
     PRIMARY_TRACK,
+    ROOT,
+    RUN_DIR,
     THREADS,
     EngineConfig,
     engine_fastchess_args,
@@ -355,27 +357,119 @@ def replay_budget_check(
     }
 
 
-def supersede_existing_usable(tag: str, *dirs: pathlib.Path) -> list[str]:
-    """Rename any prior usable ``<tag>.json`` collision-proof: ms timestamp + counter."""
+def path_is_git_tracked(path: pathlib.Path) -> bool:
+    """True if ``path`` is a tracked file in the Nabla git worktree."""
+    try:
+        rel = path.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        return False
+    try:
+        subprocess.check_output(
+            ["git", "ls-files", "--error-unmatch", str(rel)],
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def assert_not_git_tracked(path: pathlib.Path) -> None:
+    """Refuse to write/rename a tracked path (N1: would dirty the next A′/σ/H5)."""
+    if path_is_git_tracked(path):
+        raise RuntimeError(
+            f"refuse to modify tracked harness output {path}; "
+            f"live runs write under {RUN_DIR} (gitignored), not committed stand-ins"
+        )
+
+
+def rename_to_superseded(path: pathlib.Path, stem: str) -> str:
+    """Rename ``path`` to ``<stem>.superseded-<timestamp>[-n].json`` (never delete)."""
+    assert_not_git_tracked(path)
+    d = path.parent
+    ts = time.strftime("%Y%m%dT%H%M%S")
+    ms = int(time.time() * 1000) % 1000
+    counter = 0
+    while True:
+        suffix = f"{ts}-{ms:03d}" if counter == 0 else f"{ts}-{ms:03d}-{counter}"
+        dest = d / f"{stem}.superseded-{suffix}.json"
+        if not dest.exists():
+            break
+        counter += 1
+    path.rename(dest)
+    return str(dest)
+
+
+def supersede_opposite_outcome(
+    stem: str,
+    *dirs: pathlib.Path,
+    usable: bool,
+) -> list[str]:
+    """Move opposite-state (and any prior same-state) files to superseded/ (N1)."""
     moved: list[str] = []
+    out_name = f"{stem}.json" if usable else f"{stem}.INVALID.json"
+    opposite_name = f"{stem}.INVALID.json" if usable else f"{stem}.json"
     for d in dirs:
         if d is None:
             continue
         d = pathlib.Path(d)
-        good = d / f"{tag}.json"
-        if not good.is_file():
+        d.mkdir(parents=True, exist_ok=True)
+        opposite = d / opposite_name
+        target = d / out_name
+        assert_not_git_tracked(target)
+        if opposite.is_file():
+            moved.append(rename_to_superseded(opposite, stem))
+        if target.is_file():
+            moved.append(rename_to_superseded(target, stem))
+    return moved
+
+
+def write_run_outcome_files(
+    stem: str,
+    *dirs: pathlib.Path,
+    usable: bool,
+    body: str,
+) -> None:
+    """Write ``<stem>.json`` or ``.INVALID.json`` under each dir (tracked paths refused)."""
+    out_name = f"{stem}.json" if usable else f"{stem}.INVALID.json"
+    for d in dirs:
+        if d is None:
             continue
-        ts = time.strftime("%Y%m%dT%H%M%S")
-        ms = int(time.time() * 1000) % 1000
-        counter = 0
-        while True:
-            suffix = f"{ts}-{ms:03d}" if counter == 0 else f"{ts}-{ms:03d}-{counter}"
-            dest = d / f"{tag}.superseded-{suffix}.json"
-            if not dest.exists():
-                break
-            counter += 1
-        good.rename(dest)
-        moved.append(str(dest))
+        d = pathlib.Path(d)
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / out_name
+        assert_not_git_tracked(target)
+        target.write_text(body, encoding="utf-8")
+
+
+def finalize_run_outcome(
+    stem: str,
+    *dirs: pathlib.Path,
+    usable: bool,
+    body: str,
+) -> list[str]:
+    """Write this run's outcome and move the opposite-state file aside (N1).
+
+    Symmetric for every mode (A′/σ/H5/exploratory):
+    - success keeps ``<stem>.json`` and supersedes any older ``.INVALID.json``;
+    - INVALID keeps ``<stem>.INVALID.json`` and supersedes any older ``.json``.
+    Never deletes. Never touches a git-tracked path.
+    """
+    moved = supersede_opposite_outcome(stem, *dirs, usable=usable)
+    write_run_outcome_files(stem, *dirs, usable=usable, body=body)
+    return moved
+
+
+def supersede_existing_usable(tag: str, *dirs: pathlib.Path) -> list[str]:
+    """Backward-compat: supersede usable ``<tag>.json`` only (prefer ``finalize_run_outcome``)."""
+    moved: list[str] = []
+    for d in dirs:
+        if d is None:
+            continue
+        good = pathlib.Path(d) / f"{tag}.json"
+        if good.is_file():
+            moved.append(rename_to_superseded(good, tag))
     return moved
 
 
@@ -574,11 +668,13 @@ def run_match(
 
     out_dir = ART_DIR / tag
     out_dir.mkdir(parents=True, exist_ok=True)
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
     pgn_path = out_dir / f"{tag}.pgn"
     log_path = out_dir / f"{tag}.log"
     moves_path = out_dir / f"{tag}.moves.jsonl"
     llr_path = out_dir / f"{tag}.llr.jsonl"
-    res_dir = pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness"
+    # Live result mirror: gitignored RUN_DIR (never tracked RES_DIR stand-ins).
+    res_dir = RUN_DIR
 
     binary_hash = "0" * 64 if inject_used else sha256_file(NABLA)
     book_hash = sha256_file(book) if book.exists() else "0" * 64
@@ -945,18 +1041,19 @@ def run_match(
         "post_run_validator": post,
         "llr_log": str(llr_path),
     }
-    # On INVALID, supersede any prior usable <tag>.json so it cannot be mistaken for N.
-    superseded = []
-    if not usable:
-        superseded = supersede_existing_usable(tag, out_dir, res_dir)
-    result["superseded_usable_outputs"] = superseded
-
+    # Order-aware supersession (N1): keep this run's outcome; move the opposite aside.
+    superseded: list[str] = []
     if write_summary_json:
-        out_name = f"{tag}.json" if usable else f"{tag}.INVALID.json"
-        (out_dir / out_name).write_text(json.dumps(result, indent=2), encoding="utf-8")
-        res_mirror = res_dir / out_name
-        res_dir.mkdir(parents=True, exist_ok=True)
-        res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        superseded = supersede_opposite_outcome(tag, out_dir, res_dir, usable=usable)
+    result["superseded_usable_outputs"] = superseded
+    if write_summary_json:
+        write_run_outcome_files(
+            tag,
+            out_dir,
+            res_dir,
+            usable=usable,
+            body=json.dumps(result, indent=2) + "\n",
+        )
     print(
         f"  -> games={gsprt_sum['games']} W/L/D={gsprt_sum['wins']}/{gsprt_sum['losses']}/{gsprt_sum['draws']} "
         f"ptnml={gsprt_sum['ptnml']} elo={gsprt_sum['elo']} ci={gsprt_sum['elo_ci95']} "

@@ -132,19 +132,27 @@ def require_a2_allowlisted_perturbation(
 
 
 def prefer_result_json(res_dir: pathlib.Path, stem: str) -> pathlib.Path | None:
-    """Prefer ``<stem>.INVALID.json`` over a stale ``<stem>.json`` when both exist."""
+    """Return the current outcome file after order-aware finalize (N1).
+
+    After ``finalize_run_outcome``, at most one of ``.json`` / ``.INVALID.json``
+    remains as the live result. If a legacy tree still has both, prefer the newer
+    mtime (never silently delete).
+    """
     invalid = res_dir / f"{stem}.INVALID.json"
     good = res_dir / f"{stem}.json"
-    if invalid.is_file():
-        return invalid
+    if good.is_file() and invalid.is_file():
+        return good if good.stat().st_mtime >= invalid.stat().st_mtime else invalid
     if good.is_file():
         return good
+    if invalid.is_file():
+        return invalid
     return None
 
 
 def ensure_no_stale_success_beside_invalid(res_dir: pathlib.Path, stem: str) -> None:
-    """If INVALID exists, remove any leftover success ``<stem>.json``."""
-    invalid = res_dir / f"{stem}.INVALID.json"
-    good = res_dir / f"{stem}.json"
-    if invalid.is_file() and good.is_file():
-        good.unlink()
+    """Deprecated no-op shim.
+
+    N1: deleting success whenever INVALID exists erased a later pass. Use
+    ``harness.match.finalize_run_outcome`` (order-aware supersession) instead.
+    """
+    return None
