@@ -166,6 +166,14 @@ def parse_fastchess_sprt(stdout: str) -> dict[str, Any]:
     }
 
 
+def _llr_is_nonfinite(value: float | None) -> bool:
+    """True if value is NaN or ±inf (None means 'absent', not non-finite)."""
+    if value is None:
+        return False
+    v = float(value)
+    return v != v or v == float("inf") or v == float("-inf")
+
+
 def resolve_sprt_verdict(
     *,
     fastchess_verdict: str | None,
@@ -180,9 +188,9 @@ def resolve_sprt_verdict(
 ) -> dict[str, Any]:
     """Map fastchess stop + exact harness LLR to a match verdict (S1 / 3d–3g).
 
+    - NaN/±inf from either fastchess or the exact recompute → INVALID (all modes).
     - At the round cap: verdict from exact LLR vs bounds only (continue →
-      inconclusive; never accept). Empirically fastchess 1.8.3/d7b47e8 does not
-      emit a stop line at the cap (see smoke/sprt_cap_evidence/).
+      inconclusive; never accept). See smoke/sprt_cap_evidence/ (finite mid-band).
     - Before the cap: a real fastchess H0/H1 stop is the verdict unless the
       exact LLR disagrees beyond ``SPRT_LLR_DISAGREE_TOL`` → INVALID (3e).
     - Conflicting H0 and H1 stop lines → INVALID (3g).
@@ -193,14 +201,14 @@ def resolve_sprt_verdict(
     flag = False
     if (
         fastchess_llr is not None
-        and fastchess_llr == fastchess_llr
-        and harness_llr == harness_llr
+        and not _llr_is_nonfinite(fastchess_llr)
+        and not _llr_is_nonfinite(harness_llr)
     ):
         disagree = abs(float(fastchess_llr) - float(harness_llr))
         flag = disagree > SPRT_LLR_DISAGREE_TOL
 
     out: dict[str, Any] = {
-        "harness_llr": None if harness_llr != harness_llr else float(harness_llr),
+        "harness_llr": None if _llr_is_nonfinite(harness_llr) else float(harness_llr),
         "fastchess_llr": fastchess_llr,
         "fastchess_verdict": fastchess_verdict,
         "llr_disagreement": disagree,
@@ -221,18 +229,34 @@ def resolve_sprt_verdict(
         )
         return out
 
+    # Non-finite LLR from either side → INVALID in every mode.
+    if _llr_is_nonfinite(harness_llr) or _llr_is_nonfinite(fastchess_llr):
+        which = []
+        if _llr_is_nonfinite(harness_llr):
+            which.append("exact harness")
+        if _llr_is_nonfinite(fastchess_llr):
+            which.append("fastchess")
+        out["decision"] = "invalid_run"
+        out["stopped_reason"] = "sprt_llr_nonfinite_error"
+        out["force_invalid"] = True
+        out["invalid_reason"] = (
+            "SPRT LLR is NaN or infinite from "
+            + " and ".join(which)
+            + "; run is INVALID"
+        )
+        return out
+
     # 3d: at the cap, exact LLR vs bounds — never trust a would-be accept print.
     if at_cap:
         out["confirmatory_cap"] = bool(confirmatory)
-        if harness_llr == harness_llr:
-            if float(harness_llr) >= float(upper_bound):
-                out["decision"] = "accept_h1"
-                out["stopped_reason"] = "cap_exact_llr_accept_h1"
-                return out
-            if float(harness_llr) <= float(lower_bound):
-                out["decision"] = "accept_h0"
-                out["stopped_reason"] = "cap_exact_llr_accept_h0"
-                return out
+        if float(harness_llr) >= float(upper_bound):
+            out["decision"] = "accept_h1"
+            out["stopped_reason"] = "cap_exact_llr_accept_h1"
+            return out
+        if float(harness_llr) <= float(lower_bound):
+            out["decision"] = "accept_h0"
+            out["stopped_reason"] = "cap_exact_llr_accept_h0"
+            return out
         out["decision"] = "inconclusive"
         out["stopped_reason"] = "truncate_inconclusive"
         return out
@@ -247,9 +271,6 @@ def resolve_sprt_verdict(
                 f"fastchess LLR and exact harness LLR disagree by {disagree} "
                 f"> tol {SPRT_LLR_DISAGREE_TOL}"
             )
-        elif harness_llr != harness_llr:
-            invalid = True
-            reason = "exact harness LLR is undefined; cannot validate fastchess stop"
         elif fastchess_verdict == "accept_h1" and float(harness_llr) < (
             float(upper_bound) - SPRT_LLR_DISAGREE_TOL
         ):

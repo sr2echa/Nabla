@@ -1525,16 +1525,14 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     lower = math.log(0.05 / (1.0 - 0.05))
     upper = math.log((1.0 - 0.05) / 0.05)
 
-    # --- 3d: recorded real cap stdout (no SPRT completed line) → inconclusive ---
-    cap_stdout = (ROOT / "tools/benchmark/smoke/sprt_cap_evidence/sprt_cap.stdout.txt").read_text(
-        encoding="utf-8"
-    )
-    parsed_cap = parse_fastchess_sprt(cap_stdout)
-    assert parsed_cap["fastchess_verdict"] is None
-    assert parsed_cap["fastchess_stop_conflict"] is False
-    # LLR line is -nan
-    assert parsed_cap["fastchess_llr"] != parsed_cap["fastchess_llr"]  # NaN
-    cap = resolve_sprt_verdict(
+    # --- NaN/inf LLR → INVALID (NaN smoke does not settle 3d) ---
+    nan_stdout = (
+        ROOT / "tools/benchmark/smoke/sprt_cap_evidence/sprt_cap.stdout.txt"
+    ).read_text(encoding="utf-8")
+    parsed_nan = parse_fastchess_sprt(nan_stdout)
+    assert parsed_nan["fastchess_verdict"] is None
+    assert parsed_nan["fastchess_llr"] != parsed_nan["fastchess_llr"]  # NaN
+    nan_v = resolve_sprt_verdict(
         fastchess_verdict=None,
         fastchess_llr=float("nan"),
         harness_llr=float("nan"),
@@ -1544,9 +1542,48 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
         upper_bound=upper,
         confirmatory=True,
     )
+    assert nan_v["decision"] == "invalid_run"
+    assert nan_v["force_invalid"] is True
+    assert nan_v["stopped_reason"] == "sprt_llr_nonfinite_error"
+
+    inf_v = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=2.95,
+        harness_llr=float("inf"),
+        games=100,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert inf_v["force_invalid"] is True
+    assert inf_v["stopped_reason"] == "sprt_llr_nonfinite_error"
+
+    # --- 3d: finite mid-band cap stdout → inconclusive; no stop line ---
+    fin_stdout = (
+        ROOT / "tools/benchmark/smoke/sprt_cap_evidence/sprt_cap_finite.stdout.txt"
+    ).read_text(encoding="utf-8")
+    parsed_fin = parse_fastchess_sprt(fin_stdout)
+    assert parsed_fin["fastchess_verdict"] is None
+    assert "completed - H0 was accepted" not in fin_stdout
+    assert "completed - H1 was accepted" not in fin_stdout
+    assert abs(parsed_fin["fastchess_llr"] - (-0.42)) < 1e-9
+    # Bounds from the finite smoke (logistic α=0.00625 β=0.05): ≈(-2.99, 5.02)
+    smoke_lower = math.log(0.05 / (1.0 - 0.00625))
+    smoke_upper = math.log((1.0 - 0.05) / 0.00625)
+    cap = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=-0.42,
+        harness_llr=-0.42,
+        games=32,
+        max_games=32,
+        lower_bound=smoke_lower,
+        upper_bound=smoke_upper,
+        confirmatory=True,
+    )
     assert cap["decision"] == "inconclusive"
     assert cap["stopped_reason"] == "truncate_inconclusive"
     assert cap["force_invalid"] is False
+    assert smoke_lower < -0.42 < smoke_upper
 
     # Even if a (hypothetical) stop print claimed H1 at the cap, exact LLR wins.
     cap_ignore_fc = resolve_sprt_verdict(

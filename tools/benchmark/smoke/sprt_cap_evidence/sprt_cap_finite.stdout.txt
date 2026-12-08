@@ -1,0 +1,83 @@
+Started game 1 of 32 (Nabla-base vs Nabla-mu43)
+Started game 2 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 1 (Nabla-base vs Nabla-mu43): 1/2-1/2 {Draw by 3-fold repetition}
+Started game 3 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 2 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 4 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 3 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 5 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 4 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 6 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 5 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 7 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 7 (Nabla-base vs Nabla-mu43): 1-0 {White mates}
+Started game 8 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 6 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 9 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 8 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 10 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 9 (Nabla-base vs Nabla-mu43): 1-0 {White mates}
+Started game 11 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 10 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 12 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 11 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 13 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 12 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 14 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 13 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 15 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 14 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 16 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 15 (Nabla-base vs Nabla-mu43): 1-0 {White mates}
+Started game 17 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 16 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 18 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 17 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 19 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 18 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 20 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 19 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 21 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 21 (Nabla-base vs Nabla-mu43): 1/2-1/2 {Draw by 3-fold repetition}
+Started game 22 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 22 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 23 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 20 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+--------------------------------------------------
+Results of Nabla-base vs Nabla-mu43 (50000 nodes, NULL, NULL, sprt_cap_finite.epd):
+Elo: -0.00 +/- 77.06, nElo: 0.00 +/- 145.18
+LOS: 50.00 %, DrawRatio: 72.73 %, PairsRatio: 2.00
+Games: 22, Wins: 10, Losses: 10, Draws: 2, Points: 11.0 (50.00 %)
+Ptnml(0-2): [1, 0, 8, 2, 0], WL/DD Ratio: inf
+LLR: -0.04 (-1.2%) (-2.99, 5.02) [0.00, 10.00]
+--------------------------------------------------
+Started game 24 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 23 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 25 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 25 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 26 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 26 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 27 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 27 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 28 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 28 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 29 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 24 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+Started game 30 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 29 (Nabla-base vs Nabla-mu43): 0-1 {Black mates}
+Started game 31 of 32 (Nabla-base vs Nabla-mu43)
+Finished game 30 (Nabla-mu43 vs Nabla-base): 0-1 {Black mates}
+Started game 32 of 32 (Nabla-mu43 vs Nabla-base)
+Finished game 31 (Nabla-base vs Nabla-mu43): 1-0 {White mates}
+Finished game 32 (Nabla-mu43 vs Nabla-base): 1-0 {White mates}
+--------------------------------------------------
+Results of Nabla-base vs Nabla-mu43 (50000 nodes, NULL, NULL, sprt_cap_finite.epd):
+Elo: -43.66 +/- 79.36, nElo: -68.14 +/- 120.38
+LOS: 13.36 %, DrawRatio: 68.75 %, PairsRatio: 0.67
+Games: 32, Wins: 13, Losses: 17, Draws: 2, Points: 14.0 (43.75 %)
+Ptnml(0-2): [3, 0, 11, 2, 0], WL/DD Ratio: inf
+LLR: -0.42 (-13.9%) (-2.99, 5.02) [0.00, 10.00]
+--------------------------------------------------
+Finished match
+Total Time: 00:00:03 (hours:minutes:seconds)
+
