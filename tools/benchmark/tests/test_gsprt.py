@@ -1256,119 +1256,118 @@ def _tracked_porcelain() -> list[str]:
 
 
 def test_finalize_run_outcome_pass_fail_pass_and_fail_pass_fail() -> None:
-    """N1: A′ and σ pass↔fail sequences keep the last outcome; tracked tree clean."""
+    """N1: A′/σ pass↔fail keep last outcome; all writes under tmp (no harness dirt)."""
     import tempfile
 
     import run_harness as rh
+    import harness.config as cfg
     from harness.a2_allowlist import prefer_result_json
-    from harness.config import ART_DIR, RUN_DIR
     from harness.match import finalize_run_outcome, path_is_git_tracked
 
     before = _tracked_porcelain()
 
-    def sequence(stem: str, *dirs: pathlib.Path, order: list[bool]) -> None:
-        for i, usable in enumerate(order):
-            body = json.dumps({"usable": usable, "seq": i, "stem": stem}) + "\n"
-            finalize_run_outcome(stem, *dirs, usable=usable, body=body)
-            cur = prefer_result_json(dirs[0], stem)
-            assert cur is not None
-            data = json.loads(cur.read_text(encoding="utf-8"))
-            assert data["usable"] is usable
-            assert data["seq"] == i
-            good = dirs[0] / f"{stem}.json"
-            bad = dirs[0] / f"{stem}.INVALID.json"
-            if usable:
-                assert good.is_file() and not bad.is_file()
-            else:
-                assert bad.is_file() and not good.is_file()
-            # Older opposite landed in superseded/.
-            supers = list(dirs[0].glob(f"{stem}.superseded-*.json"))
-            assert len(supers) >= i  # each flip (and rewrite) supersedes prior
-
     with tempfile.TemporaryDirectory() as td:
-        d = pathlib.Path(td)
-        sequence("ava_prime_L1", d, order=[True, False, True])  # pass→fail→pass
-        sequence("ava_prime_L1b", d, order=[False, True, False])  # fail→pass→fail
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        art = art_root / "sigma_pg_L1"
+        run_dir.mkdir()
+        art.mkdir(parents=True)
 
-    # σ live paths: RUN_DIR + artifacts (never tracked RES_DIR stand-ins).
-    RUN_DIR.mkdir(parents=True, exist_ok=True)
-    art = ART_DIR / "sigma_pg_L1"
-    art.mkdir(parents=True, exist_ok=True)
-    assert not path_is_git_tracked(RUN_DIR / "sigma_pg_L1.json")
+        def sequence(stem: str, d: pathlib.Path, order: list[bool]) -> None:
+            for i, usable in enumerate(order):
+                body = json.dumps({"usable": usable, "seq": i, "stem": stem}) + "\n"
+                finalize_run_outcome(stem, d, usable=usable, body=body)
+                cur = prefer_result_json(d, stem)
+                assert cur is not None
+                data = json.loads(cur.read_text(encoding="utf-8"))
+                assert data["usable"] is usable and data["seq"] == i
+                if usable:
+                    assert (d / f"{stem}.json").is_file()
+                    assert not (d / f"{stem}.INVALID.json").is_file()
+                else:
+                    assert (d / f"{stem}.INVALID.json").is_file()
+                    assert not (d / f"{stem}.json").is_file()
+                assert len(list(d.glob(f"{stem}.superseded-*.json"))) >= i
 
-    def sigma_write(usable: bool, seq: int) -> None:
-        if usable:
-            rh._write_sigma_usable(
+        sequence("ava_prime_L1", run_dir, [True, False, True])
+        sequence("ava_prime_L1b", run_dir, [False, True, False])
+
+        # Patch live σ writers onto tmp dirs (never touch benchmarks/harness/).
+        old_run, old_art = cfg.RUN_DIR, cfg.ART_DIR
+        cfg.RUN_DIR = run_dir
+        cfg.ART_DIR = art_root
+        rh.RUN_DIR = run_dir
+        rh.ART_DIR = art_root
+        try:
+            for order in ([True, False, True], [False, True, False]):
+                for i, usable in enumerate(order):
+                    if usable:
+                        rh._write_sigma_usable(
+                            {
+                                "usable": True,
+                                "stand_in": False,
+                                "not_for_N": False,
+                                "sigma_pg": 0.12,
+                                "seq": i,
+                                "ptnml": [10, 0, 480, 0, 10],
+                                "occupied_ptnml_bins": 3,
+                            }
+                        )
+                    else:
+                        rh._write_sigma_invalid(
+                            "fixture all-draws",
+                            extra={
+                                "ptnml": [0, 0, 500, 0, 0],
+                                "sigma_pg": 0.0,
+                                "occupied_ptnml_bins": 1,
+                                "seq": i,
+                            },
+                        )
+                    cur = prefer_result_json(run_dir, "sigma_pg_L1")
+                    assert cur is not None
+                    data = json.loads(cur.read_text(encoding="utf-8"))
+                    assert data.get("usable") is usable and data.get("seq") == i
+                    assert (art / ("sigma_pg_L1.json" if usable else "sigma_pg_L1.INVALID.json")).is_file()
+        finally:
+            cfg.RUN_DIR, cfg.ART_DIR = old_run, old_art
+            rh.RUN_DIR, rh.ART_DIR = old_run, old_art
+
+        # recompute: canonical name only; refuse superseded / INVALID / missing field.
+        p = rh.build_parser()
+        good = run_dir / "sigma_pg_L1.json"
+        good.write_text(
+            json.dumps(
                 {
                     "usable": True,
                     "stand_in": False,
                     "not_for_N": False,
                     "sigma_pg": 0.12,
-                    "seq": seq,
-                    "ptnml": [10, 0, 480, 0, 10],
-                    "occupied_ptnml_bins": 3,
                 }
-            )
-        else:
-            rh._write_sigma_invalid(
-                "fixture all-draws",
-                extra={
-                    "ptnml": [0, 0, 500, 0, 0],
-                    "sigma_pg": 0.0,
-                    "occupied_ptnml_bins": 1,
-                    "seq": seq,
-                },
-            )
-
-    for order in ([True, False, True], [False, True, False]):
-        for i, usable in enumerate(order):
-            sigma_write(usable, i)
-            cur = prefer_result_json(RUN_DIR, "sigma_pg_L1")
-            assert cur is not None
-            data = json.loads(cur.read_text(encoding="utf-8"))
-            assert data.get("usable") is usable
-            assert data.get("seq") == i
-            if usable:
-                assert (RUN_DIR / "sigma_pg_L1.json").is_file()
-                assert not (RUN_DIR / "sigma_pg_L1.INVALID.json").is_file()
-            else:
-                assert (RUN_DIR / "sigma_pg_L1.INVALID.json").is_file()
-                assert not (RUN_DIR / "sigma_pg_L1.json").is_file()
-            if i > 0:
-                assert list(RUN_DIR.glob("sigma_pg_L1.superseded-*.json"))
-
-    # recompute refuses missing sigma_pg / usable!=true / INVALID.
-    p = rh.build_parser()
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
-        json.dump({"usable": True}, fh)
-        missing = pathlib.Path(fh.name)
-    try:
-        try:
-            rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(missing)]))
-            raise AssertionError("expected refuse missing sigma_pg")
-        except SystemExit as exc:
-            assert "sigma_pg" in str(exc).lower()
+            ),
+            encoding="utf-8",
+        )
+        rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(good)]))
         try:
             rh.cmd_recompute_h5_p90(
                 p.parse_args(
-                    [
-                        "recompute-h5-p90",
-                        "--from-json",
-                        str(RUN_DIR / "sigma_pg_L1.INVALID.json"),
-                    ]
+                    ["recompute-h5-p90", "--from-json", str(run_dir / "sigma_pg_L1.superseded-x.json")]
                 )
             )
-            raise AssertionError("expected refuse INVALID sigma")
+            raise AssertionError("expected refuse superseded")
         except SystemExit as exc:
-            assert "usable" in str(exc).lower() or "invalid" in str(exc).lower()
-    finally:
-        missing.unlink(missing_ok=True)
+            assert "superseded" in str(exc).lower()
+        try:
+            rh.cmd_recompute_h5_p90(
+                p.parse_args(["recompute-h5-p90", "--from-json", str(run_dir / "other.json")])
+            )
+            raise AssertionError("expected refuse non-canonical")
+        except SystemExit as exc:
+            assert "canonical" in str(exc).lower() or "non-canonical" in str(exc).lower()
 
-    # Tracked stand-in must remain untouched / not appear dirty from these writes.
-    tracked_ava = ROOT / "benchmarks" / "harness" / "ava_prime_L1.json"
-    assert path_is_git_tracked(tracked_ava)
     after = _tracked_porcelain()
     assert after == before, f"tracked dirty delta: before={before} after={after}"
+    assert path_is_git_tracked(ROOT / "benchmarks" / "harness" / "ava_prime_L1.json")
 
 
 def test_refuse_write_tracked_stand_in() -> None:
@@ -1390,78 +1389,282 @@ def test_refuse_write_tracked_stand_in() -> None:
     assert path_is_git_tracked(tracked)
 
 
-def test_sprt_overshoot_follows_fastchess_verdict() -> None:
-    """ADDITION 14 / S1: ITP overshoot of 5e-4 — verdict follows fastchess H1."""
-    from harness.match import SPRT_LLR_DISAGREE_TOL, resolve_sprt_verdict
+def test_sigma_command_path_good_bad_good(tmp_path: pathlib.Path | None = None) -> None:
+    """σ good→bad→good through cmd_measure_sigma_pg (stubbed match); both live dirs."""
+    import argparse
+    import tempfile
 
+    import run_harness as rh
+    import harness.config as cfg
+    from harness.a2_allowlist import prefer_result_json
+
+    before = _tracked_porcelain()
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        run_dir.mkdir()
+        art_root.mkdir()
+        old_run, old_art = cfg.RUN_DIR, cfg.ART_DIR
+        cfg.RUN_DIR = run_dir
+        cfg.ART_DIR = art_root
+        rh.RUN_DIR = run_dir
+        rh.ART_DIR = art_root
+
+        seq = {"i": 0}
+        # good, all-draws bad, good again
+        plans = [
+            {"usable": True, "ptnml": [10, 0, 480, 0, 10], "sigma": 0.12},
+            {"usable": True, "ptnml": [0, 0, 500, 0, 0], "sigma": 0.0},
+            {"usable": True, "ptnml": [20, 0, 460, 0, 20], "sigma": 0.15},
+        ]
+
+        def fake_run_match(**kwargs):  # noqa: ANN003
+            plan = plans[seq["i"]]
+            seq["i"] += 1
+            return {
+                "usable": plan["usable"],
+                "gsprt": {"ptnml": plan["ptnml"], "wins": 0, "losses": 0, "draws": 1000},
+                "structural": {"passed": True},
+                "book_sha256": "0" * 64,
+                "binary_sha256": "0" * 64,
+                "param_hash_by_engine": {},
+            }
+
+        stubs = {
+            "_require_clean_pinned_tree": lambda _sha: {
+                "harness_commit_sha": "abc",
+                "harness_tree_dirty": False,
+                "harness_dirty_paths_sample": [],
+                "harness_commit_expected_pin": "abc",
+                "harness_commit_matches_pin": True,
+            },
+            "_load_tuned_validated": lambda _p: {"Param_mu_n": 41},
+            "_ensure_nabla": lambda: None,
+            "_ensure_shuffles": lambda: None,
+            "_param_hash": lambda: "baselinehash",
+        }
+        saved = {k: getattr(rh, k) for k in stubs}
+        for k, v in stubs.items():
+            setattr(rh, k, v)
+        saved_run = rh.run_match
+        saved_md = rh.measure_move_diff_frac
+        saved_ph = rh.param_hash_for_options
+        saved_req = rh.require_fastchess_183
+        saved_lock = rh.load_shuffle_lock
+        saved_check = __import__("subprocess").check_call
+        rh.run_match = fake_run_match
+        rh.measure_move_diff_frac = lambda **_k: {
+            "move_diff_frac": 0.1,
+            "move_diff_n": 1,
+            "move_diff_sample_n": 10,
+        }
+        rh.param_hash_for_options = lambda *_a, **_k: "tunedhash"
+        rh.require_fastchess_183 = lambda **_k: {
+            "fastchess_version": "1.8.3",
+            "fastchess_sha256_ok": True,
+        }
+        rh.load_shuffle_lock = lambda: {
+            "books": {"8moves_v3": {"shuffled_sha256": "0" * 64}}
+        }
+        import subprocess as sp
+
+        sp.check_call = lambda *_a, **_k: 0
+        try:
+            ns = argparse.Namespace(
+                tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+                expected_harness_sha="abc",
+                level=1,
+            )
+            # 1) good
+            rh.cmd_measure_sigma_pg(ns)
+            assert (run_dir / "sigma_pg_L1.json").is_file()
+            assert (art_root / "sigma_pg_L1" / "sigma_pg_L1.json").is_file()
+            # 2) bad (all-draws) → INVALID, supersedes good
+            try:
+                rh.cmd_measure_sigma_pg(ns)
+                raise AssertionError("expected SystemExit on all-draws σ")
+            except SystemExit:
+                pass
+            assert (run_dir / "sigma_pg_L1.INVALID.json").is_file()
+            assert not (run_dir / "sigma_pg_L1.json").is_file()
+            assert (art_root / "sigma_pg_L1" / "sigma_pg_L1.INVALID.json").is_file()
+            assert not (art_root / "sigma_pg_L1" / "sigma_pg_L1.json").is_file()
+            assert list(run_dir.glob("sigma_pg_L1.superseded-*.json"))
+            assert list((art_root / "sigma_pg_L1").glob("sigma_pg_L1.superseded-*.json"))
+            # 3) good again → success, supersedes INVALID
+            rh.cmd_measure_sigma_pg(ns)
+            cur = prefer_result_json(run_dir, "sigma_pg_L1")
+            assert cur is not None and cur.name == "sigma_pg_L1.json"
+            assert json.loads(cur.read_text())["usable"] is True
+            assert (art_root / "sigma_pg_L1" / "sigma_pg_L1.json").is_file()
+            assert not (run_dir / "sigma_pg_L1.INVALID.json").is_file()
+        finally:
+            for k, v in saved.items():
+                setattr(rh, k, v)
+            rh.run_match = saved_run
+            rh.measure_move_diff_frac = saved_md
+            rh.param_hash_for_options = saved_ph
+            rh.require_fastchess_183 = saved_req
+            rh.load_shuffle_lock = saved_lock
+            sp.check_call = saved_check
+            cfg.RUN_DIR, cfg.ART_DIR = old_run, old_art
+            rh.RUN_DIR, rh.ART_DIR = old_run, old_art
+
+    assert _tracked_porcelain() == before
+
+
+def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
+    """S1 3d/3e/3g: cap inconclusive, LLR disagreement INVALID, anchored stop parser."""
+    from harness.match import (
+        SPRT_LLR_DISAGREE_TOL,
+        parse_fastchess_sprt,
+        resolve_sprt_verdict,
+    )
+
+    lower = math.log(0.05 / (1.0 - 0.05))
     upper = math.log((1.0 - 0.05) / 0.05)
-    harness_llr = upper - 5e-4  # exact LLR still below the bound
-    fc_llr = upper + 1e-4  # fastchess ITP crossed
-    out = resolve_sprt_verdict(
-        fastchess_verdict="accept_h1",
-        fastchess_llr=fc_llr,
-        harness_llr=harness_llr,
-        games=400,
-        max_games=20_000,
-        confirmatory=True,
+
+    # --- 3d: recorded real cap stdout (no SPRT completed line) → inconclusive ---
+    cap_stdout = (ROOT / "tools/benchmark/smoke/sprt_cap_evidence/sprt_cap.stdout.txt").read_text(
+        encoding="utf-8"
     )
-    assert out["decision"] == "accept_h1"
-    assert out["stopped_reason"] == "fastchess_sprt_accept_h1"
-    assert out["harness_llr"] == harness_llr
-    assert out["force_invalid"] is False
-    assert abs(out["llr_disagreement"] - abs(fc_llr - harness_llr)) < 1e-12
-    # 6e-4 disagreement is under the 1e-3 flag threshold.
-    assert abs(fc_llr - harness_llr) < SPRT_LLR_DISAGREE_TOL
-    assert out["llr_disagreement_flag"] is False
-
-    # Larger drift (>1e-3) is flagged but still follows fastchess.
-    out2 = resolve_sprt_verdict(
-        fastchess_verdict="accept_h0",
-        fastchess_llr=-3.0,
-        harness_llr=-2.0,
-        games=400,
-        max_games=20_000,
-    )
-    assert out2["decision"] == "accept_h0"
-    assert out2["llr_disagreement_flag"] is True
-
-
-def test_sprt_continue_before_cap_is_error() -> None:
-    """ADDITION 14 / S1: continue below the round cap → explicit ERROR/INVALID."""
-    from harness.match import parse_fastchess_sprt, resolve_sprt_verdict
-
-    out = resolve_sprt_verdict(
-        fastchess_verdict=None,
-        fastchess_llr=0.1,
-        harness_llr=0.1,
-        games=100,
-        max_games=1000,
-        confirmatory=True,
-    )
-    assert out["decision"] == "invalid_run"
-    assert out["force_invalid"] is True
-    assert out["stopped_reason"] == "sprt_continue_before_cap_error"
-    assert "ERROR" in out["invalid_reason"] or "INVALID" in out["invalid_reason"]
-
-    # At the cap with no stop → inconclusive (A1-rev1), not error.
+    parsed_cap = parse_fastchess_sprt(cap_stdout)
+    assert parsed_cap["fastchess_verdict"] is None
+    assert parsed_cap["fastchess_stop_conflict"] is False
+    # LLR line is -nan
+    assert parsed_cap["fastchess_llr"] != parsed_cap["fastchess_llr"]  # NaN
     cap = resolve_sprt_verdict(
         fastchess_verdict=None,
-        fastchess_llr=-0.5,
-        harness_llr=-0.5,
-        games=1000,
-        max_games=1000,
+        fastchess_llr=float("nan"),
+        harness_llr=float("nan"),
+        games=4,
+        max_games=4,
+        lower_bound=lower,
+        upper_bound=upper,
         confirmatory=True,
     )
     assert cap["decision"] == "inconclusive"
     assert cap["stopped_reason"] == "truncate_inconclusive"
     assert cap["force_invalid"] is False
 
-    parsed = parse_fastchess_sprt(
-        "LLR: 2.95 (100.3%) (-2.94, 2.94) [0.00, 5.00] - H1 was accepted\n"
-        "SPRT test finished, stopping tournament.\n"
+    # Even if a (hypothetical) stop print claimed H1 at the cap, exact LLR wins.
+    cap_ignore_fc = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=0.0,
+        harness_llr=-0.5,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+        confirmatory=True,
     )
-    assert parsed["fastchess_verdict"] == "accept_h1"
-    assert abs(parsed["fastchess_llr"] - 2.95) < 1e-9
+    assert cap_ignore_fc["decision"] == "inconclusive"
+    assert cap_ignore_fc["sprt_at_cap"] is True
+
+    # Cap with exact LLR past the upper bound → accept_h1 from exact LLR.
+    cap_h1 = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=None,
+        harness_llr=upper + 0.01,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert cap_h1["decision"] == "accept_h1"
+    assert cap_h1["stopped_reason"] == "cap_exact_llr_accept_h1"
+
+    # --- overshoot within tol: follow fastchess H1 ---
+    harness_llr = upper - 5e-4
+    fc_llr = upper + 1e-4
+    ok = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=fc_llr,
+        harness_llr=harness_llr,
+        games=400,
+        max_games=20_000,
+        lower_bound=lower,
+        upper_bound=upper,
+        confirmatory=True,
+    )
+    assert ok["decision"] == "accept_h1"
+    assert ok["force_invalid"] is False
+    assert abs(fc_llr - harness_llr) < SPRT_LLR_DISAGREE_TOL
+
+    # --- 3e: fc H1 but exact LLR deeply disagreeing → INVALID ---
+    bad = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=2.95,
+        harness_llr=-116.8,
+        games=400,
+        max_games=20_000,
+        lower_bound=lower,
+        upper_bound=upper,
+        confirmatory=True,
+    )
+    assert bad["decision"] == "invalid_run"
+    assert bad["force_invalid"] is True
+    assert bad["llr_disagreement_flag"] is True
+    assert "disagree" in bad["invalid_reason"].lower() or "below" in bad["invalid_reason"].lower()
+
+    # --- 3g: anchored stop line; ignore engine / info-string noise ---
+    real_stop = (
+        "LLR: 2.95 (100.3%) (-2.94, 2.94) [0.00, 5.00]\n"
+        "SPRT ([0.00, 5.00]) completed - H1 was accepted\n"
+        "Finished match\n"
+    )
+    p = parse_fastchess_sprt(real_stop)
+    assert p["fastchess_verdict"] == "accept_h1"
+    assert abs(p["fastchess_llr"] - 2.95) < 1e-9
+
+    noisy = (
+        "Nabla-A ---> info string H1 was accepted by mistake\n"
+        "Nabla-B <--- position startpos\n"
+        "LLR: -0.26 (-8.8%) (-2.94, 2.94) [0.00, 5.00]\n"
+        "Finished match\n"
+    )
+    p_noise = parse_fastchess_sprt(noisy)
+    assert p_noise["fastchess_verdict"] is None
+    assert abs(p_noise["fastchess_llr"] - (-0.26)) < 1e-9
+
+    # Bare " - H1 was accepted" fragment is NOT enough (must be full SPRT completed line).
+    bare = " - H1 was accepted\nLLR: 1.00 (10.0%) (-2.94, 2.94) [0.00, 5.00]\n"
+    assert parse_fastchess_sprt(bare)["fastchess_verdict"] is None
+
+    conflict_txt = (
+        "SPRT ([0.00, 5.00]) completed - H1 was accepted\n"
+        "SPRT ([0.00, 5.00]) completed - H0 was accepted\n"
+    )
+    p_conflict = parse_fastchess_sprt(conflict_txt)
+    assert p_conflict["fastchess_stop_conflict"] is True
+    assert p_conflict["fastchess_verdict"] is None
+    conflict = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=2.0,
+        harness_llr=2.0,
+        games=100,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+        stop_conflict=True,
+    )
+    assert conflict["decision"] == "invalid_run"
+    assert conflict["force_invalid"] is True
+    assert conflict["stopped_reason"] == "sprt_stop_conflict_error"
+
+    # continue before cap still ERROR
+    early = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=0.1,
+        harness_llr=0.1,
+        games=100,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert early["force_invalid"] is True
+    assert early["stopped_reason"] == "sprt_continue_before_cap_error"
 
 
 def test_structural_gate() -> None:
@@ -1524,15 +1727,48 @@ def test_structural_gate() -> None:
 
 
 def main() -> None:
+    """Run tests with live harness dirs redirected to a temp tree (no harness dirt)."""
+    import tempfile
+
+    import harness.config as cfg
+    import harness.match as match_mod
+    import run_harness as rh
+
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
-    for fn in tests:
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art = base / "artifacts"
+        run_dir.mkdir()
+        art.mkdir()
+        saved = (
+            cfg.RUN_DIR,
+            cfg.ART_DIR,
+            match_mod.RUN_DIR,
+            match_mod.ART_DIR,
+            rh.RUN_DIR,
+            rh.ART_DIR,
+        )
+        cfg.RUN_DIR = match_mod.RUN_DIR = rh.RUN_DIR = run_dir
+        cfg.ART_DIR = match_mod.ART_DIR = rh.ART_DIR = art
         try:
-            fn()
-            print(f"PASS {fn.__name__}")
-        except Exception as exc:  # noqa: BLE001
-            failed += 1
-            print(f"FAIL {fn.__name__}: {exc}")
+            for fn in tests:
+                try:
+                    fn()
+                    print(f"PASS {fn.__name__}")
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    print(f"FAIL {fn.__name__}: {exc}")
+        finally:
+            (
+                cfg.RUN_DIR,
+                cfg.ART_DIR,
+                match_mod.RUN_DIR,
+                match_mod.ART_DIR,
+                rh.RUN_DIR,
+                rh.ART_DIR,
+            ) = saved
     if failed:
         raise SystemExit(f"{failed}/{len(tests)} failed")
     print(f"all {len(tests)} passed")

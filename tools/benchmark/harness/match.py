@@ -87,9 +87,22 @@ def compress_cull(path: pathlib.Path, kind: str) -> dict[str, Any]:
     return meta
 
 
-# Evaluator S1 / ADDITION 14: fastchess ITP LLR can overshoot the exact LLR by
-# ~6e-4; trust fastchess H0/H1 stop, keep harness LLR beside it, flag >1e-3 drift.
-SPRT_LLR_DISAGREE_TOL = 1e-3
+# Evaluator S1: fastchess prints LLR to 2 decimals; ITP approx error ~6e-4.
+# Disagreement tolerance = half a unit in the last printed place + ITP error.
+SPRT_FC_LLR_PRINT_DECIMALS = 2
+SPRT_FC_LLR_HALF_ULP = 0.5 * (10 ** (-SPRT_FC_LLR_PRINT_DECIMALS))  # 0.005
+SPRT_ITP_ERROR = 6e-4
+SPRT_LLR_DISAGREE_TOL = SPRT_FC_LLR_HALF_ULP + SPRT_ITP_ERROR  # 5.6e-3
+
+# Exact fastchess d7b47e8 stop line: fmt::format(
+#   "SPRT ({}) completed - {} was accepted", getElo(), H0|H1)
+_FC_SPRT_STOP_RE = re.compile(
+    r"^SPRT\s*\([^)]*\)\s*completed\s*-\s*(H0|H1)\s+was\s+accepted\s*$"
+)
+_FC_LLR_LINE_RE = re.compile(
+    r"^LLR:\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+|nan|inf))\b",
+    re.IGNORECASE,
+)
 
 
 def parse_fastchess_summary(stdout: str) -> dict[str, Any]:
@@ -113,39 +126,43 @@ def parse_fastchess_summary(stdout: str) -> dict[str, Any]:
     }
 
 
+def _is_fastchess_own_line(line: str) -> bool:
+    """True for fastchess match output; false for engine UCI / info strings."""
+    if "<---" in line or "--->" in line:
+        return False
+    if re.search(r"(?i)\binfo string\b", line):
+        return False
+    return True
+
+
 def parse_fastchess_sprt(stdout: str) -> dict[str, Any]:
-    """Extract fastchess SPRT stop (H0/H1) and its last reported LLR."""
+    """Parse fastchess SPRT stop + last printed LLR (fastchess lines only; 3g)."""
     fc_llr: float | None = None
-    verdict: str | None = None
-    for line in stdout.splitlines():
-        if "LLR:" in line or line.lstrip().startswith("LLR") or "SPRT:" in line or "SPRT " in line:
-            m = re.search(
-                r"(?:LLR|llr)\s*[:=]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+|nan|inf))",
-                line,
-                flags=re.IGNORECASE,
-            )
-            if m:
-                token = m.group(1).lower()
-                try:
-                    fc_llr = float(token)
-                except ValueError:
-                    fc_llr = float("nan")
-        if re.search(r"\bH1\s+was\s+accepted\b", line, flags=re.IGNORECASE):
-            verdict = "accept_h1"
-        elif re.search(r"\bH0\s+was\s+accepted\b", line, flags=re.IGNORECASE):
-            verdict = "accept_h0"
-        elif re.search(
-            r"SPRT\s*\([^)]*\)\s*completed\s*-\s*H1\b", line, flags=re.IGNORECASE
-        ):
-            verdict = "accept_h1"
-        elif re.search(
-            r"SPRT\s*\([^)]*\)\s*completed\s*-\s*H0\b", line, flags=re.IGNORECASE
-        ):
-            verdict = "accept_h0"
+    verdicts: list[str] = []
+    for raw in stdout.splitlines():
+        if not _is_fastchess_own_line(raw):
+            continue
+        line = raw.strip()
+        stop = _FC_SPRT_STOP_RE.match(line)
+        if stop:
+            verdicts.append("accept_h0" if stop.group(1) == "H0" else "accept_h1")
+            continue
+        llr_m = _FC_LLR_LINE_RE.match(line)
+        if llr_m:
+            token = llr_m.group(1).lower()
+            try:
+                fc_llr = float(token)
+            except ValueError:
+                fc_llr = float("nan")
+    unique = sorted(set(verdicts))
+    conflict = len(unique) > 1
+    verdict = None if conflict or not unique else unique[0]
     return {
         "fastchess_llr": fc_llr,
         "fastchess_verdict": verdict,
         "fastchess_sprt_stopped": verdict is not None,
+        "fastchess_stop_conflict": conflict,
+        "fastchess_stop_verdicts_seen": list(verdicts),
     }
 
 
@@ -156,17 +173,23 @@ def resolve_sprt_verdict(
     harness_llr: float,
     games: int,
     max_games: int,
+    lower_bound: float,
+    upper_bound: float,
     confirmatory: bool = False,
+    stop_conflict: bool = False,
 ) -> dict[str, Any]:
-    """Map fastchess stop + harness LLR to a match verdict (ADDITION 14 / S1).
+    """Map fastchess stop + exact harness LLR to a match verdict (S1 / 3d–3g).
 
-    - If fastchess accepted H0/H1, that is the verdict (ITP may overshoot exact LLR).
-    - Record harness LLR beside it; flag |ΔLLR| > ``SPRT_LLR_DISAGREE_TOL``.
-    - ``continue`` before the round cap → explicit ERROR/INVALID (never silent).
-    - At the cap with no stop → inconclusive (A1-rev1).
+    - At the round cap: verdict from exact LLR vs bounds only (continue →
+      inconclusive; never accept). Empirically fastchess 1.8.3/d7b47e8 does not
+      emit a stop line at the cap (see smoke/sprt_cap_evidence/).
+    - Before the cap: a real fastchess H0/H1 stop is the verdict unless the
+      exact LLR disagrees beyond ``SPRT_LLR_DISAGREE_TOL`` → INVALID (3e).
+    - Conflicting H0 and H1 stop lines → INVALID (3g).
+    - ``continue`` before the cap with no stop → ERROR/INVALID.
     """
     at_cap = int(games) >= int(max_games) - 1
-    disagree = None
+    disagree: float | None = None
     flag = False
     if (
         fastchess_llr is not None
@@ -184,17 +207,74 @@ def resolve_sprt_verdict(
         "llr_disagreement_flag": flag,
         "sprt_at_cap": at_cap,
         "force_invalid": False,
+        "llr_disagreement_tol": SPRT_LLR_DISAGREE_TOL,
+        "stop_conflict": bool(stop_conflict),
     }
 
-    if fastchess_verdict in ("accept_h0", "accept_h1"):
-        out["decision"] = fastchess_verdict
-        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
+    if stop_conflict:
+        out["decision"] = "invalid_run"
+        out["stopped_reason"] = "sprt_stop_conflict_error"
+        out["force_invalid"] = True
+        out["invalid_reason"] = (
+            "conflicting fastchess SPRT stop lines (both H0 and H1); "
+            "run is INVALID"
+        )
         return out
 
+    # 3d: at the cap, exact LLR vs bounds — never trust a would-be accept print.
     if at_cap:
+        out["confirmatory_cap"] = bool(confirmatory)
+        if harness_llr == harness_llr:
+            if float(harness_llr) >= float(upper_bound):
+                out["decision"] = "accept_h1"
+                out["stopped_reason"] = "cap_exact_llr_accept_h1"
+                return out
+            if float(harness_llr) <= float(lower_bound):
+                out["decision"] = "accept_h0"
+                out["stopped_reason"] = "cap_exact_llr_accept_h0"
+                return out
         out["decision"] = "inconclusive"
         out["stopped_reason"] = "truncate_inconclusive"
-        out["confirmatory_cap"] = bool(confirmatory)
+        return out
+
+    if fastchess_verdict in ("accept_h0", "accept_h1"):
+        # 3e: stop vs exact LLR beyond tolerance ⇒ INVALID (not a silent accept).
+        invalid = False
+        reason = ""
+        if flag:
+            invalid = True
+            reason = (
+                f"fastchess LLR and exact harness LLR disagree by {disagree} "
+                f"> tol {SPRT_LLR_DISAGREE_TOL}"
+            )
+        elif harness_llr != harness_llr:
+            invalid = True
+            reason = "exact harness LLR is undefined; cannot validate fastchess stop"
+        elif fastchess_verdict == "accept_h1" and float(harness_llr) < (
+            float(upper_bound) - SPRT_LLR_DISAGREE_TOL
+        ):
+            invalid = True
+            reason = (
+                f"fastchess H1 but exact LLR {harness_llr} is below "
+                f"upper_bound−tol ({upper_bound - SPRT_LLR_DISAGREE_TOL})"
+            )
+        elif fastchess_verdict == "accept_h0" and float(harness_llr) > (
+            float(lower_bound) + SPRT_LLR_DISAGREE_TOL
+        ):
+            invalid = True
+            reason = (
+                f"fastchess H0 but exact LLR {harness_llr} is above "
+                f"lower_bound+tol ({lower_bound + SPRT_LLR_DISAGREE_TOL})"
+            )
+        if invalid:
+            out["decision"] = "invalid_run"
+            out["stopped_reason"] = "sprt_llr_disagreement_error"
+            out["force_invalid"] = True
+            out["invalid_reason"] = reason
+            out["llr_disagreement_flag"] = True
+            return out
+        out["decision"] = fastchess_verdict
+        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
         return out
 
     # Silent sprt_continue before the cap is forbidden.
@@ -786,7 +866,7 @@ def run_match(
     gsprt_sum["alpha_nominal"] = alpha
     gsprt_sum["alpha_effective"] = alpha_eff
     gsprt_sum["game_screened_builds_k"] = game_screened_builds_k
-    # Keep the exact harness LLR; verdict authority is fastchess when it stopped.
+    # Keep the exact harness LLR; before-cap H0/H1 follow fastchess unless Δ>tol.
     gsprt_sum["harness_decision"] = gsprt.decision.value
     verdict = resolve_sprt_verdict(
         fastchess_verdict=fc_sprt["fastchess_verdict"],
@@ -794,7 +874,10 @@ def run_match(
         harness_llr=float(gsprt.llr),
         games=int(summary["games"]),
         max_games=int(rounds) * 2,
+        lower_bound=float(cfg.lower_bound),
+        upper_bound=float(cfg.upper_bound),
         confirmatory=confirmatory,
+        stop_conflict=bool(fc_sprt.get("fastchess_stop_conflict")),
     )
     gsprt_sum["decision"] = verdict["decision"]
     gsprt_sum["stopped_reason"] = verdict["stopped_reason"]
@@ -803,7 +886,9 @@ def run_match(
     gsprt_sum["fastchess_verdict"] = verdict["fastchess_verdict"]
     gsprt_sum["llr_disagreement"] = verdict["llr_disagreement"]
     gsprt_sum["llr_disagreement_flag"] = verdict["llr_disagreement_flag"]
+    gsprt_sum["llr_disagreement_tol"] = verdict.get("llr_disagreement_tol")
     gsprt_sum["sprt_at_cap"] = verdict["sprt_at_cap"]
+    gsprt_sum["fastchess_stop_conflict"] = bool(fc_sprt.get("fastchess_stop_conflict"))
     if verdict.get("invalid_reason"):
         gsprt_sum["sprt_invalid_reason"] = verdict["invalid_reason"]
 

@@ -66,6 +66,35 @@ with rounds; Evaluator measured 240 unique at `--rounds 4` (≈60/round), so the
 minimum A′ round count for the replay budget check is **17**
 (`ceil(1000/60)`). A shorter run fails structurally by design.
 
+## SPRT verdict (S1)
+
+fastchess 1.8.3 uses an ITP-approximate LLR (error ≈ 6×10⁻⁴) and prints LLR to
+**2 decimal places**. The harness recomputes the exact LLR and resolves as follows:
+
+| Situation | Verdict |
+| --- | --- |
+| Round cap reached | Exact LLR vs bounds only: above upper → H1, below lower → H0, else **inconclusive**. Never accept from a stop print at the cap. |
+| Before cap, fastchess `SPRT (…) completed - H0/H1 was accepted` | Follow that stop, unless exact LLR disagrees beyond tolerance → **INVALID**. |
+| Conflicting H0 and H1 stop lines | **INVALID**. |
+| Continue before the cap, no stop | **ERROR/INVALID**. |
+
+**Disagreement tolerance** (documented, not a free parameter):
+
+```text
+tol = ½ × 10^(−2)  +  6×10⁻⁴  =  0.005 + 0.0006  =  0.0056
+```
+
+(half a unit in the last printed decimal place, plus the ~6e-4 ITP error).
+
+Stop-line parser matches only fastchess's own output lines of the form
+`SPRT ([elo0, elo1]) completed - H0|H1 was accepted` — never engine UCI /
+`info string` text. Cap-case evidence: `tools/benchmark/smoke/sprt_cap_evidence/`
+(pinned binary SHA `091bf93d…b31f`; at `-rounds 2` / 4 games mid-band, fastchess
+printed no stop line, only `Finished match`).
+
+`recompute-h5-p90 --from-json` accepts only the canonical live name
+`sigma_pg_L1.json` (under `runs/`); refuses `*.superseded-*` and any other name.
+
 ## Primary (confirmatory + sigma)
 
 ```text

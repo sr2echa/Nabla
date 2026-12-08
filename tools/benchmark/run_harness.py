@@ -617,10 +617,24 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     _write_sigma_usable(stats)
 
 
+_CANONICAL_SIGMA_JSON_NAMES = frozenset({"sigma_pg_L1.json"})
+
+
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
     sigma = args.sigma_pg
     if args.from_json:
-        data = json.loads(args.from_json.read_text(encoding="utf-8"))
+        path = pathlib.Path(args.from_json)
+        name = path.name
+        if "superseded-" in name:
+            raise SystemExit(
+                f"refusing --from-json: superseded artifact {name!r} (exit 1)"
+            )
+        if name not in _CANONICAL_SIGMA_JSON_NAMES:
+            raise SystemExit(
+                f"refusing --from-json: non-canonical name {name!r}; "
+                f"expected one of {sorted(_CANONICAL_SIGMA_JSON_NAMES)} (exit 1)"
+            )
+        data = json.loads(path.read_text(encoding="utf-8"))
         if "sigma_pg" not in data:
             raise SystemExit(
                 "refusing --from-json: missing sigma_pg field (exit 1)"

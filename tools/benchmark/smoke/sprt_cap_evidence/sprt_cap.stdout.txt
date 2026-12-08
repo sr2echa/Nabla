@@ -1,0 +1,35 @@
+Started game 1 of 4 (Nabla-A vs Nabla-B)
+Warning; Nabla-A doesn't have option Threads
+Warning; Nabla-A doesn't have option Hash
+Warning; Nabla-B doesn't have option Threads
+Warning; Nabla-B doesn't have option Hash
+Finished game 1 (Nabla-A vs Nabla-B): 0-1 {Black mates}
+Started game 2 of 4 (Nabla-B vs Nabla-A)
+Warning; Nabla-B doesn't have option Threads
+Warning; Nabla-B doesn't have option Hash
+Warning; Nabla-A doesn't have option Threads
+Warning; Nabla-A doesn't have option Hash
+Finished game 2 (Nabla-B vs Nabla-A): 0-1 {Black mates}
+Started game 3 of 4 (Nabla-A vs Nabla-B)
+Warning; Nabla-A doesn't have option Threads
+Warning; Nabla-A doesn't have option Hash
+Warning; Nabla-B doesn't have option Threads
+Warning; Nabla-B doesn't have option Hash
+Finished game 3 (Nabla-A vs Nabla-B): 0-1 {Black mates}
+Started game 4 of 4 (Nabla-B vs Nabla-A)
+Warning; Nabla-B doesn't have option Threads
+Warning; Nabla-B doesn't have option Hash
+Warning; Nabla-A doesn't have option Threads
+Warning; Nabla-A doesn't have option Hash
+Finished game 4 (Nabla-B vs Nabla-A): 0-1 {Black mates}
+--------------------------------------------------
+Results of Nabla-A vs Nabla-B (10000 nodes, NULL, NULL, sprt_cap.epd):
+Elo: -0.00 +/- 0.00, nElo: -nan +/- -nan
+LOS: -nan %, DrawRatio: 100.00 %, PairsRatio: -nan
+Games: 4, Wins: 2, Losses: 2, Draws: 0, Points: 2.0 (50.00 %)
+Ptnml(0-2): [0, 0, 2, 0, 0], WL/DD Ratio: inf
+LLR: -nan (nan%) (-2.94, 2.94) [-1000.00, 1000.00]
+--------------------------------------------------
+Finished match
+Total Time: 00:00:01 (hours:minutes:seconds)
+
