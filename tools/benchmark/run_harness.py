@@ -184,8 +184,18 @@ def cmd_provision(_: argparse.Namespace) -> None:
 
 
 def cmd_test_gsprt(_: argparse.Namespace) -> None:
+    """Run the harness suite via pytest (literal summary line for evaluators)."""
     raise SystemExit(
-        subprocess.call([sys.executable, str(ROOT / "tools" / "benchmark" / "tests" / "test_gsprt.py")])
+        subprocess.call(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                str(ROOT / "tools" / "benchmark" / "tests" / "test_gsprt.py"),
+                "-v",
+                "--tb=line",
+            ]
+        )
     )
 
 
@@ -511,25 +521,30 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
 
     PL triggers after Evaluator sign-off. No --perturb-milli stand-in.
     Spread checks run before any usable JSON is written.
+
+    L6: the exact harness LLR at elo ±1000 is always NaN, so σ-shaped runs
+    always take the non-finite SPRT-gate exemption. Acceptable for σ only;
+    confirmatory/H5 refuses the sigma_pg label.
     """
     if getattr(args, "tuned", None) is None:
         raise SystemExit("measure-sigma-pg requires --tuned PATH (no default)")
     lvl = int(args.level)
     if lvl != 1:
         raise SystemExit(2)  # A1.3: Level 1 only — refuse, do not warn
-    # M2/M3: phase-3 export mandatory; pre-flight registered store path.
-    force_bench_phase_export(3)
-    try:
-        ensure_pgn_export_ready(registered=True)
-    except RuntimeError as exc:
-        _write_sigma_invalid(f"sigma pgn export preflight: {exc}")
-        raise SystemExit(1) from exc
+    # N2: pin / gates BEFORE preflight INVALID so a bad env cannot supersede.
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
     except RuntimeError as exc:
         print(f"σ refuse fastchess 1.8.3 SHA/version gate: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
+    # M2/M3: phase-3 export mandatory; pre-flight registered store path.
+    force_bench_phase_export(3)
+    try:
+        ensure_pgn_export_ready(registered=True)
+    except RuntimeError as exc:
+        _write_sigma_invalid(f"sigma pgn export preflight: {exc}", extra={**ident, **fc_meta})
+        raise SystemExit(1) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
     subprocess.check_call(
@@ -749,16 +764,36 @@ def _write_h5_invalid(reason: str, *, extra: dict | None = None) -> None:
     print(json.dumps(payload, indent=2))
 
 
+def _append_h5_wrapper_exception(exc: BaseException) -> bool:
+    """L2: if run_match already wrote INVALID, keep it and append exception info.
+
+    Returns True when an existing INVALID was preserved (not overwritten).
+    """
+    existing = RUN_DIR / "h5_confirmatory.INVALID.json"
+    if not existing.is_file():
+        return False
+    try:
+        payload = json.loads(existing.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    payload["wrapper_exception_type"] = type(exc).__name__
+    payload["wrapper_exception_message"] = str(exc)
+    body = json.dumps(payload, indent=2) + "\n"
+    existing.write_text(body, encoding="utf-8")
+    art = ART_DIR / "h5_confirmatory" / "h5_confirmatory.INVALID.json"
+    art.parent.mkdir(parents=True, exist_ok=True)
+    art.write_text(body, encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return True
+
+
 def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
-    # M2/M3: phase-3 export mandatory; pre-flight before the long match.
-    force_bench_phase_export(3)
-    try:
-        ensure_pgn_export_ready(registered=True)
-    except RuntimeError as exc:
-        _write_h5_invalid(f"h5 pgn export preflight: {exc}")
-        raise SystemExit(1) from exc
+    # N2: pin / require_h5_ready BEFORE preflight INVALID so a bad env cannot
+    # supersede a prior usable H5 result.
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
@@ -767,6 +802,16 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         raise SystemExit(2) from None
     tuned_opts = _load_tuned_validated(args.tuned)
     build = require_h5_ready()
+    # M2/M3: phase-3 export mandatory; pre-flight after readiness gates.
+    force_bench_phase_export(3)
+    try:
+        ensure_pgn_export_ready(registered=True)
+    except RuntimeError as exc:
+        _write_h5_invalid(
+            f"h5 pgn export preflight: {exc}",
+            extra={**ident, **fc_meta},
+        )
+        raise SystemExit(1) from exc
     _ensure_shuffles()
     h = H5_SPRT
     k = int(build.get("game_screened_builds_k") or 1)
@@ -814,10 +859,17 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
             registered=True,
         )
     except Exception as exc:
-        _write_h5_invalid(
-            f"h5 export/validation exception: {exc}",
-            extra={**ident, **fc_meta},
-        )
+        # L2: never clobber a detailed INVALID already written by run_match.
+        if not _append_h5_wrapper_exception(exc):
+            _write_h5_invalid(
+                f"h5 export/validation exception: {type(exc).__name__}: {exc}",
+                extra={
+                    **ident,
+                    **fc_meta,
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                },
+            )
         raise SystemExit(1) from exc
     print(
         json.dumps(

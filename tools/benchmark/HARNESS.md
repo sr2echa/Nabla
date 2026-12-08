@@ -73,7 +73,7 @@ fastchess 1.8.3 uses an ITP-approximate LLR (error ≈ 6×10⁻⁴) and prints L
 
 | Situation | Verdict |
 | --- | --- |
-| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (`sprt_llr_nonfinite_error`; every SPRT mode; checked before the cap branch). **σ exemption** applies only when `label=sigma_pg`, `confirmatory=False`, `elo0/elo1=∓1000`, and the LLR is non-finite — otherwise the SPRT gate applies. The `sigma_pg` label is refused inside confirmatory/H5. |
+| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (`sprt_llr_nonfinite_error`; every SPRT mode; checked before the cap branch). **σ exemption** applies only when `label=sigma_pg`, `confirmatory=False`, `elo0/elo1=∓1000`, and the LLR is non-finite. The exact harness LLR at elo ±1000 is always NaN, so σ-shaped runs always take this exemption and skip SPRT gates (acceptable for σ only). The `sigma_pg` label is refused inside confirmatory/H5. |
 | ΔLLR beyond tolerance | **INVALID** (`sprt_delta_llr_error`; every path, including at the cap). |
 | Stop-vs-exact-LLR disagreement (check b) | **INVALID** (`sprt_stop_vs_exact_error`; every path, including at the cap). |
 | Any fastchess SPRT stop line at/past the round cap | **INVALID** (`sprt_stop_at_cap_error`). `roundrobin.cpp:152` can fire on the final game; registered rule treats stop-at-cap as INVALID conservatively. |

@@ -378,17 +378,27 @@ SPRT_STOPPED_REASONS = {
     "fastchess_sprt_accept_h0": "legacy alias; prefer sprt_accept_h0",
     "fastchess_sprt_accept_h1": "legacy alias; prefer sprt_accept_h1",
     "sprt_accept_h0": (
-        "fastchess H0 stop line present and exact harness LLR beyond lower bound"
+        "fastchess H0 stop line present and exact harness LLR not more than "
+        "SPRT_LLR_DISAGREE_TOL (0.0056) inside the lower bound"
     ),
     "sprt_accept_h1": (
-        "fastchess H1 stop line present and exact harness LLR beyond upper bound"
+        "fastchess H1 stop line present and exact harness LLR not more than "
+        "SPRT_LLR_DISAGREE_TOL (0.0056) inside the upper bound"
     ),
     "sprt_continue": "LLR still in-band (label only; never a silent accept)",
     "sigma_measurement_exempt_from_sprt_gate": (
-        "σ_pg spread run; SPRT gate exempt only for non-finite LLR with elo±1000"
+        "σ_pg spread run; SPRT gate exempt for non-finite LLR with elo±1000 "
+        "and confirmatory=False. Exact LLR at elo ±1000 is always NaN, so "
+        "σ-shaped runs always take this exemption (acceptable for σ only; "
+        "H5 refuses the sigma_pg label)"
     ),
-    "zst_verify_failed": "PGN zst failed decompress/length/sha256 verify",
+    "zst_verify_failed": "PGN/log/moves zst failed decompress/length/sha256 verify",
     "pgn_missing": "required PGN absent for post-run forfeit scan",
+    "pgn_game_count_mismatch": "PGN game count does not match gsprt.games",
+    "pgn_export_missing": "registered run finished without a PGN export path",
+    "export_refused_nonreal_run": (
+        "inject/stand-in/empty/zero-game run refused for registered-store export"
+    ),
 }
 
 

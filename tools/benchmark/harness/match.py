@@ -58,7 +58,27 @@ DEFAULT_PGN_EXPORT_DIR = pathlib.Path(
 )
 PGN_EXPORT_DIR_ENV = "NABLA_PGN_EXPORT_DIR"
 BENCH_PHASE_ENV = "NABLA_BENCH_PHASE"
+# Test-only store-root stand-in. Honoured ONLY when NABLA_HARNESS_TEST_INJECT=1.
+# Production H5/σ (inject unset) always use DEFAULT_PGN_EXPORT_DIR.
+PGN_STORE_ROOT_TEST_ENV = "NABLA_PGN_STORE_ROOT_TEST"
+HARNESS_TEST_INJECT_ENV = "NABLA_HARNESS_TEST_INJECT"
 GIT_TRACKED_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def registered_pgn_store_root() -> pathlib.Path:
+    """Registered PGN export directory (``…/nabla/pgn``).
+
+    Production paths (``NABLA_HARNESS_TEST_INJECT`` unset): always the
+    ``DEFAULT_PGN_EXPORT_DIR`` constant — the test override is ignored.
+    Test-only: with inject=1 and ``NABLA_PGN_STORE_ROOT_TEST`` set to a stand-in
+    *mount*, return ``<mount>/nabla/pgn`` so the suite never touches the real
+    evidence store.
+    """
+    if os.environ.get(HARNESS_TEST_INJECT_ENV) == "1":
+        override = os.environ.get(PGN_STORE_ROOT_TEST_ENV)
+        if override is not None and str(override).strip() != "":
+            return pathlib.Path(override) / "nabla" / "pgn"
+    return DEFAULT_PGN_EXPORT_DIR
 
 
 def resolve_pgn_export_dir(override: pathlib.Path | None = None) -> pathlib.Path:
@@ -67,7 +87,7 @@ def resolve_pgn_export_dir(override: pathlib.Path | None = None) -> pathlib.Path
     env = os.environ.get(PGN_EXPORT_DIR_ENV)
     if env:
         return pathlib.Path(env)
-    return DEFAULT_PGN_EXPORT_DIR
+    return registered_pgn_store_root()
 
 
 def resolve_bench_phase(override: int | None = None) -> int | None:
@@ -81,7 +101,7 @@ def resolve_bench_phase(override: int | None = None) -> int | None:
 
 def pgn_export_dir_under_store(path: pathlib.Path) -> bool:
     """True when ``path`` resolves to the registered store dir or a subdir."""
-    store = DEFAULT_PGN_EXPORT_DIR.resolve()
+    store = registered_pgn_store_root().resolve()
     try:
         path.resolve().relative_to(store)
         return True
@@ -97,23 +117,44 @@ def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
     return f"{safe_tag}_{ts}_{sha}"
 
 
+def registered_store_mount() -> pathlib.Path:
+    """Store mount that must exist (…/store-ea8ab544-…); ``nabla/pgn`` may be created."""
+    if os.environ.get(HARNESS_TEST_INJECT_ENV) == "1":
+        override = os.environ.get(PGN_STORE_ROOT_TEST_ENV)
+        if override is not None and str(override).strip() != "":
+            return pathlib.Path(override)
+    return DEFAULT_PGN_EXPORT_DIR.parent.parent
+
+
 def ensure_pgn_export_ready(
     *,
     registered: bool,
     export_dir: pathlib.Path | None = None,
 ) -> pathlib.Path:
-    """Pre-flight export dir: exists, writable; registered runs must be under store."""
+    """Pre-flight export dir for phase-3+ runs.
+
+    The store *mount* (``registered_store_mount()``) must exist and be writable —
+    that is a hard failure. A missing ``nabla/pgn`` under it is fine: this
+    creates it with ``mkdir -p``. Registered runs must still resolve under the
+    registered pgn root.
+    """
+    mount = registered_store_mount()
+    if (not mount.is_dir()) or (not os.access(mount, os.W_OK)):
+        raise RuntimeError(
+            f"registered store mount missing or not writable: {mount}"
+        )
     dest = resolve_pgn_export_dir(export_dir)
+    store = registered_pgn_store_root()
     if registered and not pgn_export_dir_under_store(dest):
         raise RuntimeError(
             "registered run (H5/σ) pgn export dir must resolve under "
-            f"{DEFAULT_PGN_EXPORT_DIR}; got {dest} "
+            f"{store}; got {dest} "
             "(non-registered runs cannot count for H5 or σ)"
         )
-    if (not dest.is_dir()) or (not os.access(dest, os.W_OK)):
-        raise RuntimeError(
-            f"pgn export dir missing or not writable: {dest}"
-        )
+    # Missing pgn/ under an OK mount is not a failure — create it.
+    dest.mkdir(parents=True, exist_ok=True)
+    if not os.access(dest, os.W_OK):
+        raise RuntimeError(f"pgn export dir not writable after mkdir: {dest}")
     return dest.resolve()
 
 
@@ -143,15 +184,16 @@ def compress_cull(
     phase: int | None = None,
     export_dir: pathlib.Path | None = None,
     require_registered_store: bool = False,
+    allow_export: bool = True,
 ) -> dict[str, Any]:
     """Compress ``path`` to ``.zst``; never delete the archive (V33-32).
 
     Raw may be deleted only after a successful verify (decompress + byte length
-    and sha256 match). PGN archives for phase-3+ runs are always exported to
-    ``export_dir/<run-id>.pgn.zst`` regardless of size; a missing/unwritable
-    export dir is a structural error. The exported copy is re-hashed and must
-    match the source zst sha256. Existing export paths are refused (no
-    overwrite). The 5 MiB limit applies only to files committed to git
+    and sha256 match). PGN archives for phase-3+ runs are exported only when
+    ``zst_verified`` is True and ``allow_export`` is True (inject/empty/zero-game
+    registered runs must pass ``allow_export=False``). Existing or dangling
+    symlink destinations are refused. The exported copy is re-hashed. The 5 MiB
+    limit applies only to files committed to git
     (``GIT_TRACKED_ARTIFACT_MAX_BYTES``), never to keep/export.
     """
     import zstandard as zstd
@@ -189,29 +231,35 @@ def compress_cull(
         path.unlink(missing_ok=True)
         meta["raw_deleted"] = True
 
-    # Phase-3+: always export the PGN zst (size-agnostic); fail closed on I/O.
+    # Phase-3+: export verified PGN zst only (L5: never export a failed verify).
     eff_phase = resolve_bench_phase(phase)
     if kind == "pgn" and eff_phase is not None and eff_phase >= 3:
-        dest_dir = ensure_pgn_export_ready(
-            registered=bool(require_registered_store),
-            export_dir=export_dir,
-        )
-        rid = run_id if run_id is not None else path.stem
-        dest = dest_dir / f"{rid}.pgn.zst"
-        if dest.exists():
-            raise RuntimeError(f"refuse pgn export overwrite: {dest}")
-        shutil.copy2(out, dest)
-        export_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
-        if export_sha != zst_sha256:
-            dest.unlink(missing_ok=True)
-            raise RuntimeError(
-                f"pgn export sha256 mismatch: source={zst_sha256} "
-                f"exported={export_sha} path={dest}"
+        if not verified:
+            meta["pgn_export_skipped"] = "zst_verify_failed"
+        elif not allow_export:
+            meta["pgn_export_skipped"] = "export_refused_nonreal_run"
+        else:
+            dest_dir = ensure_pgn_export_ready(
+                registered=bool(require_registered_store),
+                export_dir=export_dir,
             )
-        meta["pgn_export"] = str(dest)
-        meta["pgn_export_sha256"] = export_sha
-        meta["pgn_export_bytes"] = dest.stat().st_size
-        meta["pgn_export_run_id"] = rid
+            rid = run_id if run_id is not None else path.stem
+            dest = dest_dir / f"{rid}.pgn.zst"
+            # Refuse existing files and dangling/existing symlinks (N1).
+            if dest.exists() or dest.is_symlink():
+                raise RuntimeError(f"refuse pgn export overwrite or symlink: {dest}")
+            shutil.copy2(out, dest)
+            export_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+            if export_sha != zst_sha256:
+                dest.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"pgn export sha256 mismatch: source={zst_sha256} "
+                    f"exported={export_sha} path={dest}"
+                )
+            meta["pgn_export"] = str(dest)
+            meta["pgn_export_sha256"] = export_sha
+            meta["pgn_export_bytes"] = dest.stat().st_size
+            meta["pgn_export_run_id"] = rid
     return meta
 
 
@@ -227,7 +275,8 @@ SPRT_DELTA_LLR_ERROR = "sprt_delta_llr_error"
 SPRT_STOP_VS_EXACT_ERROR = "sprt_stop_vs_exact_error"
 
 # Accept labels used only when a matching fastchess stop line is present AND
-# the exact harness LLR is beyond the bound (see resolve_sprt_verdict stop path).
+# the exact harness LLR is not more than SPRT_LLR_DISAGREE_TOL (0.0056) inside
+# the bound (see _stop_vs_exact_invalid / resolve_sprt_verdict stop path).
 # Never accept on the approx (ITP) LLR alone — that stays sprt_continue_before_cap_error.
 SPRT_ACCEPT_H1 = "sprt_accept_h1"
 SPRT_ACCEPT_H0 = "sprt_accept_h0"
@@ -244,8 +293,9 @@ def approx_llr_stopped_reason(
 
     Does **not** decide a verdict by itself. ``resolve_sprt_verdict`` applies
     ``sprt_accept_h0``/``sprt_accept_h1`` only when a matching fastchess stop
-    line is present and the exact harness LLR is beyond the bound. A bare
-    past-bound approx LLR with no stop remains ``sprt_continue_before_cap_error``.
+    line is present and the exact harness LLR is not more than
+    ``SPRT_LLR_DISAGREE_TOL`` (0.0056) inside the bound. A bare past-bound
+    approx LLR with no stop remains ``sprt_continue_before_cap_error``.
     Does not change bounds, the LLR formula, or thresholds.
     """
     if float(llr) >= float(upper_bound):
@@ -495,7 +545,8 @@ def resolve_sprt_verdict(
             out["llr_disagreement_flag"] = True
             out["invalid_reason"] = reason
             return out
-        # Matching stop line + exact LLR beyond the bound (check b passed).
+        # Matching stop line + exact LLR not more than SPRT_LLR_DISAGREE_TOL
+        # (0.0056) inside the bound (check b passed).
         out["decision"] = fastchess_verdict
         out["stopped_reason"] = (
             SPRT_ACCEPT_H1 if fastchess_verdict == "accept_h1" else SPRT_ACCEPT_H0
@@ -842,6 +893,22 @@ def _split_pgn_games(text: str) -> list[str]:
     return [p for p in re.split(r'(?=\[Event ")', text) if p.strip()]
 
 
+def export_refused_nonreal_reason(
+    *,
+    inject_used: bool,
+    games: int,
+    pgn_text: str | None,
+) -> str | None:
+    """Refuse registered-store export for inject/empty/zero-game runs (PL C)."""
+    if inject_used:
+        return "export_refused_nonreal_run"
+    if int(games) < 1:
+        return "export_refused_nonreal_run"
+    if pgn_text is not None and len(_split_pgn_games(pgn_text)) < 1:
+        return "export_refused_nonreal_run"
+    return None
+
+
 def post_run_validate(
     *,
     pgn_path: pathlib.Path,
@@ -851,6 +918,7 @@ def post_run_validate(
     opening_start_1based: int,
     require_pgn: bool = False,
     pgn_text: str | None = None,
+    expected_games: int | None = None,
 ) -> dict[str, Any]:
     """A1-rev1: any time forfeit OR L2→L1 demotion ⇒ run invalid.
 
@@ -861,10 +929,21 @@ def post_run_validate(
     When ``require_pgn`` is True (non-inject runs), a missing PGN fails closed
     with ``invalid_reason=pgn_missing``. ``pgn_text`` may supply in-memory PGN
     (e.g. before compress_cull deletes the raw, or for >5 MiB scans).
+
+    When ``expected_games`` is set (from gsprt/fastchess), the PGN game count
+    must match or the run is INVALID ``pgn_game_count_mismatch`` (empty or
+    truncated PGN included).
     """
     del engine_log  # reserved for future log-based gates
     forfeits: list[dict[str, Any]] = []
     demotions: list[dict[str, Any]] = []
+    empty_post = {
+        "time_forfeit_count": 0,
+        "time_forfeit_opening_indices": [],
+        "time_forfeits": [],
+        "l2_to_l1_demotion_count": 0,
+        "l2_to_l1_demotions_sample": [],
+    }
 
     text: str | None = pgn_text
     if text is None and pgn_path.exists():
@@ -873,16 +952,23 @@ def post_run_validate(
         if require_pgn:
             return {
                 "ok": False,
-                "time_forfeit_count": 0,
-                "time_forfeit_opening_indices": [],
-                "time_forfeits": [],
-                "l2_to_l1_demotion_count": 0,
-                "l2_to_l1_demotions_sample": [],
+                **empty_post,
                 "invalid_reason": "pgn_missing",
+                "pgn_game_count": None,
+                "expected_games": expected_games,
             }
+        games_list: list[str] = []
     else:
-        games = _split_pgn_games(text)
-        for i, g in enumerate(games):
+        games_list = _split_pgn_games(text)
+        if expected_games is not None and len(games_list) != int(expected_games):
+            return {
+                "ok": False,
+                **empty_post,
+                "invalid_reason": "pgn_game_count_mismatch",
+                "pgn_game_count": len(games_list),
+                "expected_games": int(expected_games),
+            }
+        for i, g in enumerate(games_list):
             if _TIME_FORFEIT_RE.search(g):
                 # Opening index: games come in colour-reversed pairs.
                 pair_i = i // 2
@@ -918,6 +1004,8 @@ def post_run_validate(
         "time_forfeits": forfeits,
         "l2_to_l1_demotion_count": len(demotions),
         "l2_to_l1_demotions_sample": demotions[:50],
+        "pgn_game_count": len(games_list) if text is not None else None,
+        "expected_games": expected_games,
         "invalid_reason": (
             None
             if not invalid
@@ -1151,7 +1239,10 @@ def run_match(
         confirmatory=confirmatory,
         stop_conflict=bool(fc_sprt.get("fastchess_stop_conflict")),
     )
-    # F2: σ exemption only for non-finite LLR with elo±1000 and confirmatory=False.
+    # F2 / L6: σ exemption only for non-finite LLR with elo±1000 and
+    # confirmatory=False. The exact harness LLR at elo ±1000 is always NaN, so
+    # every σ-shaped run takes this exemption and skips the SPRT gates. That is
+    # acceptable for σ measurement only; H5 refuses the sigma_pg label above.
     sigma_exempt = (
         label == "sigma_pg"
         and not confirmatory
@@ -1226,12 +1317,22 @@ def run_match(
 
     # H1: forfeit scan BEFORE compress_cull (raw may be deleted after zst verify).
     # Covers H5-size PGNs (>5 MiB) as well as small runs. Missing PGN fails closed
-    # when not inject.
+    # when not inject. L3: cross-check PGN game count vs gsprt.games.
     pgn_text_for_validate: str | None = None
     if pgn_path.exists():
         pgn_text_for_validate = pgn_path.read_text(
             encoding="utf-8", errors="replace"
         )
+    expected_games = int(summary["games"])
+    # Inject unit tests often use an empty PGN; skip count there. Production
+    # (require_pgn) and non-empty inject PGNs always cross-check.
+    count_games: int | None
+    if inject_used and (
+        pgn_text_for_validate is None or not str(pgn_text_for_validate).strip()
+    ):
+        count_games = None
+    else:
+        count_games = expected_games
     post = post_run_validate(
         pgn_path=pgn_path,
         engine_log=log_blob,
@@ -1240,6 +1341,7 @@ def run_match(
         opening_start_1based=opening_start_1based,
         require_pgn=not inject_used,
         pgn_text=pgn_text_for_validate,
+        expected_games=count_games,
     )
     if not post["ok"]:
         gsprt_sum["decision"] = "invalid_run"
@@ -1369,6 +1471,12 @@ def run_match(
     _phase = resolve_bench_phase()
     _export_dir = resolve_pgn_export_dir()
     export_run_id = make_pgn_export_run_id(tag, binary_hash)
+    refuse_export = export_refused_nonreal_reason(
+        inject_used=inject_used,
+        games=int(summary["games"]),
+        pgn_text=pgn_text_for_validate,
+    )
+    allow_export = refuse_export is None
     pgn_meta: dict[str, Any] = {}
     log_meta: dict[str, Any] = {}
     moves_meta: dict[str, Any] = {}
@@ -1380,6 +1488,7 @@ def run_match(
             phase=_phase,
             export_dir=_export_dir,
             require_registered_store=bool(registered),
+            allow_export=allow_export,
         )
     if log_path.exists():
         log_meta = compress_cull(log_path, "log", run_id=tag, phase=_phase)
@@ -1388,12 +1497,40 @@ def run_match(
             moves_path, "moves_jsonl", run_id=tag, phase=_phase
         )
 
-    zst_verify_failed = bool(pgn_meta) and pgn_meta.get("zst_verified") is False
+    # L5: any artifact zst verify failure → INVALID (check pgn, log, moves).
+    zst_verify_failed = False
+    for meta in (pgn_meta, log_meta, moves_meta):
+        if meta and meta.get("zst_verified") is False:
+            zst_verify_failed = True
+            break
     if zst_verify_failed:
         structural.failures.append("zst_verify_failed")
         structural.passed = False
         gsprt_sum["decision"] = "invalid_run"
         gsprt_sum["stopped_reason"] = "zst_verify_failed"
+
+    # PL C: inject/empty/zero-game must never land in the registered store.
+    export_refused = False
+    if registered and refuse_export is not None:
+        export_refused = True
+        structural.failures.append(refuse_export)
+        structural.passed = False
+        gsprt_sum["decision"] = "invalid_run"
+        gsprt_sum["stopped_reason"] = refuse_export
+
+    # L4: registered runs must have actually exported the PGN.
+    pgn_export_missing = False
+    if (
+        registered
+        and not export_refused
+        and not zst_verify_failed
+        and not pgn_meta.get("pgn_export")
+    ):
+        pgn_export_missing = True
+        structural.failures.append("pgn_export_missing")
+        structural.passed = False
+        gsprt_sum["decision"] = "invalid_run"
+        gsprt_sum["stopped_reason"] = "pgn_export_missing"
 
     if sprt_force_invalid:
         structural.failures.append(
@@ -1402,11 +1539,21 @@ def run_match(
         )
         structural.passed = False
 
-    usable = bool(structural.passed) and bool(post["ok"]) and not zst_verify_failed
+    usable = (
+        bool(structural.passed)
+        and bool(post["ok"])
+        and not zst_verify_failed
+        and not pgn_export_missing
+        and not export_refused
+    )
     if not usable:
         gsprt_sum["decision"] = "invalid_run"
         if zst_verify_failed:
             gsprt_sum["stopped_reason"] = "zst_verify_failed"
+        elif export_refused:
+            gsprt_sum["stopped_reason"] = str(refuse_export)
+        elif pgn_export_missing:
+            gsprt_sum["stopped_reason"] = "pgn_export_missing"
         elif sprt_force_invalid and post["ok"]:
             # Keep resolve_sprt_verdict's *_error reason; only label a true
             # continue-below-cap when no SPRT error reason is already set.
