@@ -26,5 +26,14 @@
     8603,
     14186,
     9240
-  ]
+  ],
+  "fastchess_start_indexing": "1-based",
+  "partition": {
+    "h5_pool_openings_1_to": 34200,
+    "h5_pool_sha256": "b1a87ae2e7109ad40125e61d1d76d0690f6a342f1f52f73249589ae86488d6d9",
+    "sigma_start_1based": 34201,
+    "sigma_rounds": 500,
+    "sigma_tail_sha256": "22b2190812f7f185b472a4376187e78d325c473771f21fa090b26dd1f6e6c875",
+    "note": "\u03c3_pg openings 34201\u201334700 are reserved and removed from the H5 pool before openings 1..N (N\u226434200) are drawn."
+  }
 }

@@ -2,5 +2,15 @@
   "commit": "PLACEHOLDER",
   "param_hash": "PLACEHOLDER",
   "tuned_uci_path": "PLACEHOLDER",
-  "notes": "Fill commit + param_hash from the Engineer-handed tuned build and commit this file BEFORE any H5 games. Harness refuses H5 while placeholders remain."
+  "selection_rule": "Compare fit-1 candidates rho=1e-4 vs 1e-3 on the FULL validation split in f64. Tie if |l(1e-4)-l(1e-3)|/l(1e-3) < 1e-3 -> choose rho=1e-3; else lower loss. Any T-a/T-b/T-c/T-sat trip in fit 1 (either rho) or fit 2 blocks H5; T-edge alone does not.",
+  "selection_rule_declared_before_first_fit": true,
+  "candidate_rhos": [0.0001, 0.001],
+  "tie_relative_tol": 0.001,
+  "tie_break": "rho=1e-3",
+  "blocking_trips": ["T-a", "T-b", "T-c", "T-sat"],
+  "non_blocking_trips": ["T-edge"],
+  "f1_or_tsat_trip_blocks_h5": false,
+  "game_screened_builds_k": 1,
+  "game_based_selection_disclosure": "",
+  "notes": "Fill commit + param_hash before the first H5 game. A1-rev1."
 }

@@ -1,4 +1,4 @@
-"""Primary-track GSPRT match runner (N-B / N-D / S7)."""
+"""Primary-track GSPRT match runner (A1-rev1: nodes-only confirmatory/sigma)."""
 
 from __future__ import annotations
 
@@ -9,16 +9,14 @@ import subprocess
 import time
 from typing import Any
 
-from .book import assert_confirmatory_order
+from .book import assert_confirmatory_order, assert_h5_rounds, assert_no_wrap
 from .config import (
     ART_DIR,
-    BOOK_8MOVES_SHUF,
     CONCURRENCY,
     FASTCHESS,
     HASH_MB,
     NABLA,
     PRIMARY_NODES,
-    PRIMARY_TC,
     PRIMARY_TRACK,
     THREADS,
     EngineConfig,
@@ -26,8 +24,8 @@ from .config import (
     fastchess_version,
     sha256_file,
 )
-from .gsprt import GSPRT, GSPRTConfig
-from .registration import H5_SPRT, require_h5_ready
+from .gsprt import GSPRT, GSPRTConfig, pentanomial_elo_ci
+from .registration import H5_SPRT, confirmatory_alpha, require_h5_ready
 from .structural import MoveRecord, check_structural
 
 # fastchess engine log: "<---" = to engine, "--->" = from engine.
@@ -40,6 +38,9 @@ ENGINE_POSITION_RE = re.compile(
 )
 ENGINE_GO_RE = re.compile(r"\s(\S+)\s+<---\s+go\b")
 ENGINE_BEST_RE = re.compile(r"\s(\S+)\s+--->\s+bestmove (\S+)")
+_TIME_FORFEIT_RE = re.compile(
+    r"(?i)forfeits on time|loses on time|time forfeit|lost on time"
+)
 
 
 def ensure_dirs() -> None:
@@ -48,7 +49,7 @@ def ensure_dirs() -> None:
 
 def count_book_positions(book: pathlib.Path) -> int:
     text = book.read_text(encoding="utf-8", errors="replace")
-    if book.suffix.lower() == ".epd" or book.name.endswith(".epd"):
+    if book.suffix.lower() == ".epd" or book.name.endswith(".epd") or ".epd." in book.name:
         return sum(
             1 for line in text.splitlines() if line.strip() and not line.startswith("#")
         )
@@ -102,8 +103,6 @@ def parse_fastchess_summary(stdout: str) -> dict[str, Any]:
 
 
 def build_per_move_log(engine_log: str, out_jsonl: pathlib.Path) -> list[dict[str, Any]]:
-    """Machine-readable per-move log with fen + budget_exhausted (N-B)."""
-    # Track last position per engine name.
     pos: dict[str, str] = {}
     pending_go: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
@@ -170,18 +169,13 @@ def replay_budget_check(
     min_positions: int = 1000,
     nodes: int = PRIMARY_NODES,
 ) -> dict[str, Any]:
-    """Replay ≥1k logged positions with go nodes=1e9; assert no budget_exhausted."""
     candidates = [
         r
         for r in rows
         if r.get("position")
         and r.get("level") == level
-        and (
-            r["position"].startswith("startpos")
-            or "/" in r["position"]  # FEN
-        )
+        and (r["position"].startswith("startpos") or "/" in r["position"])
     ]
-    # Deduplicate by position string; keep order.
     seen: set[str] = set()
     uniq: list[dict[str, Any]] = []
     for r in candidates:
@@ -206,7 +200,6 @@ def replay_budget_check(
         stderr=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdin and proc.stdout
     cmds = [
         "uci",
         f"setoption name Level value {level}",
@@ -225,9 +218,7 @@ def replay_budget_check(
                 rest = " moves " + pos.split(" moves ", 1)[1]
             cmds += [f"position fen {fen}{rest}", f"go nodes {nodes}"]
     cmds.append("quit")
-    out, _ = proc.communicate(
-        "\n".join(cmds) + "\n", timeout=max(300, len(sample) // 2)
-    )
+    out, _ = proc.communicate("\n".join(cmds) + "\n", timeout=max(300, len(sample) // 2))
     exhausted = len(re.findall(r"budget_exhausted=1", out))
     legacy = out.count("node budget reached")
     return {
@@ -276,6 +267,78 @@ def tag_pgn(
     pgn_path.write_text("".join(out), encoding="utf-8")
 
 
+def _split_pgn_games(text: str) -> list[str]:
+    return [p for p in re.split(r'(?=\[Event ")', text) if p.strip()]
+
+
+def post_run_validate(
+    *,
+    pgn_path: pathlib.Path,
+    engine_log: str,
+    move_rows: list[dict[str, Any]],
+    expected_level: int,
+    opening_start_1based: int,
+) -> dict[str, Any]:
+    """A1-rev1: any time forfeit OR L2→L1 demotion ⇒ run invalid."""
+    forfeits: list[dict[str, Any]] = []
+    demotions: list[dict[str, Any]] = []
+
+    if pgn_path.exists():
+        games = _split_pgn_games(pgn_path.read_text(encoding="utf-8", errors="replace"))
+        for i, g in enumerate(games):
+            if _TIME_FORFEIT_RE.search(g):
+                # Opening index: games come in colour-reversed pairs.
+                pair_i = i // 2
+                opening_idx = opening_start_1based + pair_i
+                forfeits.append(
+                    {
+                        "game_index_0based": i,
+                        "pair_index_0based": pair_i,
+                        "opening_index_1based": opening_idx,
+                    }
+                )
+
+    # L2→L1 demotion: telemetry level=1 when expected_level==2.
+    if expected_level == 2:
+        for i, r in enumerate(move_rows):
+            if int(r.get("level", expected_level)) == 1:
+                demotions.append(
+                    {
+                        "move_log_index": i,
+                        "engine": r.get("engine"),
+                        "position": r.get("position", "")[:120],
+                        "level": 1,
+                    }
+                )
+        # Also catch UCI info strings that mention fallback if present.
+        for m in re.finditer(r"(?i)low.?time|fallback|level.?1", engine_log):
+            # informational only if telemetry already counted; keep unique
+            pass
+
+    invalid = bool(forfeits) or bool(demotions)
+    return {
+        "ok": not invalid,
+        "time_forfeit_count": len(forfeits),
+        "time_forfeit_opening_indices": sorted(
+            {f["opening_index_1based"] for f in forfeits}
+        ),
+        "time_forfeits": forfeits,
+        "l2_to_l1_demotion_count": len(demotions),
+        "l2_to_l1_demotions_sample": demotions[:50],
+        "invalid_reason": (
+            None
+            if not invalid
+            else (
+                "time_forfeit"
+                if forfeits and not demotions
+                else "l2_to_l1_demotion"
+                if demotions and not forfeits
+                else "time_forfeit_and_l2_to_l1_demotion"
+            )
+        ),
+    }
+
+
 def run_match(
     tag: str,
     eng_a: EngineConfig,
@@ -294,26 +357,36 @@ def run_match(
     opening_order: str,
     confirmatory: bool,
     expected_param_hash: str,
-    tc: str = PRIMARY_TC,
     nodes: int = PRIMARY_NODES,
     concurrency: int = CONCURRENCY,
     do_replay: bool = True,
+    opening_start_1based: int = 1,
+    slice_end: int | None = None,
+    enforce_h5_cap: bool = False,
+    game_screened_builds_k: int = 1,
+    nodes_only: bool = True,
 ) -> dict[str, Any]:
+    """Run a primary-track match.
+
+    A1-rev1: confirmatory and sigma are ``nodes_only=True`` (no tc=). Post-run
+    validator fails the run on any time forfeit or L2→L1 demotion.
+    """
     ensure_dirs()
     if confirmatory:
         assert_confirmatory_order(opening_order)
         require_h5_ready()
+        enforce_h5_cap = True
+        opening_start_1based = 1
+        nodes_only = True
+
+    if enforce_h5_cap:
+        assert_h5_rounds(rounds)
 
     n_book = count_book_positions(book)
-    if opening_order == "sequential":
-        # With replacement over rounds > book is allowed for H5 (N-D notes ~24% dups
-        # at 20k/34700) but we still record the ratio.
-        pass
-    else:
-        if rounds > n_book:
-            raise RuntimeError(
-                f"S1/N-D: pairs={rounds} > book={n_book} with order={opening_order}"
-            )
+    end = slice_end if slice_end is not None else n_book
+    assert_no_wrap(start_1based=opening_start_1based, rounds=rounds, slice_end=end)
+
+    alpha_eff = confirmatory_alpha(alpha, game_screened_builds_k) if confirmatory else alpha
 
     out_dir = ART_DIR / tag
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -326,21 +399,25 @@ def run_match(
     book_hash = sha256_file(book)
     fc_ver = fastchess_version()
 
-    args_a = engine_fastchess_args(eng_a, track=PRIMARY_TRACK, tc=tc, nodes=nodes)
-    args_b = engine_fastchess_args(eng_b, track=PRIMARY_TRACK, tc=tc, nodes=nodes)
-    # N-B: every Nabla on the primary track must carry both tc= and nodes=.
+    tc_arg: str | None = None if nodes_only else None
+    args_a = engine_fastchess_args(eng_a, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
+    args_b = engine_fastchess_args(eng_b, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
     for args, eng in ((args_a, eng_a), (args_b, eng_b)):
         if eng.kind != "nabla":
             continue
         joined = " ".join(args)
-        if f"tc={tc}" not in joined or f"nodes={nodes}" not in joined:
-            raise RuntimeError(f"N-B: {eng.name} missing tc={tc} nodes={nodes}: {joined}")
+        if f"nodes={nodes}" not in joined:
+            raise RuntimeError(f"missing nodes={nodes}: {joined}")
+        if nodes_only and "tc=" in joined:
+            raise RuntimeError(
+                f"A1-rev1: confirmatory/sigma/primary nodes-only forbids tc=: {joined}"
+            )
 
     fmt = "epd" if ".epd" in book.name else "pgn"
     cfg = GSPRTConfig(
         elo0=elo0,
         elo1=elo1,
-        alpha=alpha,
+        alpha=alpha_eff,
         beta=beta,
         elo_model=elo_model,
         max_games=rounds * 2,
@@ -354,6 +431,7 @@ def run_match(
         f"file={book}",
         f"format={fmt}",
         f"order={opening_order}",
+        f"start={opening_start_1based}",
         "-srand",
         str(seed),
         "-rounds",
@@ -369,7 +447,7 @@ def run_match(
         "-sprt",
         f"elo0={elo0}",
         f"elo1={elo1}",
-        f"alpha={alpha}",
+        f"alpha={alpha_eff}",
         f"beta={beta}",
         f"model={elo_model}",
         "-log",
@@ -382,8 +460,9 @@ def run_match(
 
     print(
         f"[harness] {tag}: {eng_a.name} vs {eng_b.name} track={PRIMARY_TRACK} "
-        f"tc={tc} nodes={nodes} rounds={rounds} games=2 order={opening_order} "
-        f"sprt=[{elo0},{elo1}] model={elo_model} α={alpha} β={beta} label={label} "
+        f"tc=None nodes={nodes} rounds={rounds} games=2 order={opening_order} "
+        f"start={opening_start_1based} book={book.name} "
+        f"sprt=[{elo0},{elo1}] model={elo_model} α={alpha_eff} β={beta} label={label} "
         f"LLR_bounds=[{cfg.lower_bound:.4f},{cfg.upper_bound:.4f}]",
         flush=True,
     )
@@ -405,11 +484,25 @@ def run_match(
     gsprt_sum["label"] = label
     gsprt_sum["llr_bounds"] = [cfg.lower_bound, cfg.upper_bound]
     gsprt_sum["confirmatory"] = confirmatory
+    gsprt_sum["alpha_nominal"] = alpha
+    gsprt_sum["alpha_effective"] = alpha_eff
+    gsprt_sum["game_screened_builds_k"] = game_screened_builds_k
 
-    # Truncation fallback note for H5
-    if confirmatory and gsprt.decision.value == "continue" and summary["games"] >= rounds * 2 - 1:
-        gsprt_sum["stopped_reason"] = "truncate_" + H5_SPRT["truncation"]["fallback"]
-        gsprt_sum["fallback"] = H5_SPRT["truncation"]["fallback_detail"]
+    if (
+        confirmatory
+        and gsprt.decision.value == "continue"
+        and summary["games"] >= rounds * 2 - 1
+    ):
+        elo, lo, hi = pentanomial_elo_ci(gsprt.ptnml, confidence=0.9875)
+        gsprt_sum["decision"] = "inconclusive"
+        gsprt_sum["stopped_reason"] = "truncate_inconclusive"
+        gsprt_sum["ci_98_75_information_only"] = {
+            "elo": None if elo is None else round(elo, 2),
+            "ci": None if lo is None else [round(lo, 2), round(hi, 2)],
+            "confidence": 0.9875,
+            "pass_rule": False,
+            "note": H5_SPRT["truncation"]["fallback_detail"],
+        }
     else:
         gsprt_sum["stopped_reason"] = "sprt_" + gsprt.decision.value
 
@@ -446,7 +539,6 @@ def run_match(
     from .structural import option_diff_allowed
 
     opt_fail = option_diff_allowed(eng_a.options, eng_b.options)
-    # When only Param_* differ (A-vs-A' / tuned), each side has its own param_hash.
     allowed_hashes: set[str] | None = None
     if not opt_fail and eng_a.options != eng_b.options:
         allowed_hashes = {r.param_hash for r in records if r.param_hash} or {
@@ -469,7 +561,6 @@ def run_match(
 
     replay = None
     if do_replay and move_rows:
-        # N-B: confirmatory / primary validation requires ≥1k; short smoke may use fewer.
         min_pos = 1000 if confirmatory else min(1000, max(1, len(move_rows)))
         replay = replay_budget_check(move_rows, level=level, min_positions=min_pos)
         if not replay.get("ok"):
@@ -482,6 +573,18 @@ def run_match(
         structural.failures.append(f"budget_exhausted on {exhausted} logged moves")
         structural.passed = False
 
+    post = post_run_validate(
+        pgn_path=pgn_path,
+        engine_log=log_blob,
+        move_rows=move_rows,
+        expected_level=level,
+        opening_start_1based=opening_start_1based,
+    )
+    if not post["ok"]:
+        gsprt_sum["decision"] = "invalid_run"
+        gsprt_sum["stopped_reason"] = "post_run_validator_" + str(post["invalid_reason"])
+        gsprt_sum["post_run_validator"] = post
+
     result = {
         "tag": tag,
         "track": PRIMARY_TRACK,
@@ -490,9 +593,12 @@ def run_match(
         "engine_a": eng_a.name,
         "engine_b": eng_b.name,
         "level": level,
-        "tc": tc,
+        "tc": None,
         "nodes": nodes,
+        "nodes_only": nodes_only,
         "book": book.name,
+        "opening_start_1based": opening_start_1based,
+        "slice_end": end,
         "book_sha256": book_hash,
         "book_positions": n_book,
         "opening_order": opening_order,
@@ -517,6 +623,7 @@ def run_match(
         "budget_exhausted_moves": exhausted,
         "structural": structural.to_dict(),
         "replay": replay,
+        "post_run_validator": post,
         "llr_log": str(llr_path),
     }
     (out_dir / f"{tag}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -527,8 +634,17 @@ def run_match(
         f"ptnml={gsprt_sum['ptnml']} elo={gsprt_sum['elo']} ci={gsprt_sum['elo_ci95']} "
         f"LLR={gsprt_sum['llr']} bounds={gsprt_sum['llr_bounds']} "
         f"decision={gsprt_sum['decision']} stop={gsprt_sum['stopped_reason']} "
+        f"forfeits={post['time_forfeit_count']} demotions={post['l2_to_l1_demotion_count']} "
         f"exhausted={exhausted} structural={'PASS' if structural.passed else 'FAIL'} "
         f"({elapsed:.1f}s)",
         flush=True,
     )
+    if not post["ok"]:
+        raise RuntimeError(
+            f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
+            f"time_forfeits={post['time_forfeit_count']} "
+            f"openings={post['time_forfeit_opening_indices']} "
+            f"l2_to_l1_demotions={post['l2_to_l1_demotion_count']}. "
+            "Rerun from opening 1 with nodes-only (no tc)."
+        )
     return result

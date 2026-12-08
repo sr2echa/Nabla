@@ -1,0 +1,39 @@
+{
+  "source": "/agent/repos/Nabla/tools/bench-bin/8moves_v3.pgn",
+  "dest": "/agent/repos/Nabla/tools/bench-bin/8moves_v3.pgn.shuf",
+  "seed": 20261208,
+  "n_openings": 34700,
+  "book_sha256": "0a6876c64275bb3127ca5880e357c9cdaca32bfccb8b22ce2c688d0117ac2115",
+  "order_sha256": "2b4e4d543c32dbda7c4e902465b860f241e1599a52dcc998efdca56c0a342d22",
+  "order_head": [
+    22334,
+    17379,
+    2535,
+    3081,
+    8855,
+    28042,
+    15224,
+    31787,
+    23644,
+    6935,
+    15182,
+    20866,
+    8553,
+    2981,
+    13111,
+    31261,
+    30832,
+    8603,
+    14186,
+    9240
+  ],
+  "fastchess_start_indexing": "1-based",
+  "partition": {
+    "h5_pool_openings_1_to": 34200,
+    "h5_pool_sha256": "b1a87ae2e7109ad40125e61d1d76d0690f6a342f1f52f73249589ae86488d6d9",
+    "sigma_start_1based": 34201,
+    "sigma_rounds": 500,
+    "sigma_tail_sha256": "22b2190812f7f185b472a4376187e78d325c473771f21fa090b26dd1f6e6c875",
+    "note": "\u03c3_pg openings 34201\u201334700 are reserved and removed from the H5 pool before openings 1..N (N\u226434200) are drawn."
+  }
+}

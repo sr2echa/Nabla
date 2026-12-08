@@ -70,9 +70,13 @@ def test_seldepth_limits_from_code() -> None:
 
 def test_registration_alpha_and_h5_refuse() -> None:
     from harness.registration import (
+        CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1,
+        H5_MAX_ROUNDS,
         H5_PROTOCOL_ALPHA,
         H5_SPRT,
         SEQUENTIAL_FAMILY_SIZE,
+        SIGMA_START,
+        confirmatory_alpha,
         h5_build_ready,
     )
 
@@ -80,22 +84,39 @@ def test_registration_alpha_and_h5_refuse() -> None:
     assert SEQUENTIAL_FAMILY_SIZE == 4
     assert H5_SPRT["rounds"] == 20_000
     assert H5_SPRT["nodes"] == 1_000_000_000
-    assert H5_SPRT["tc"] == "10+0.1"
+    assert H5_SPRT["tc"] is None
     assert H5_SPRT["opening_order"] == "sequential"
-    assert H5_SPRT["truncation"]["fallback"] == "fixed_n_ci_98_75"
-    assert H5_SPRT["truncation"]["expected_games_band"] == "8k–40k"
+    assert H5_SPRT["truncation"]["at_cap"] == "INCONCLUSIVE"
+    assert H5_SPRT["truncation"]["ci_98_75"] == "information_only"
+    assert "T-a" in H5_SPRT["build_selection"]["blocking_trips"]
+    assert "T-edge" in H5_SPRT["build_selection"]["non_blocking_trips"]
+    assert H5_SPRT["build_selection"]["tie_break"] == "rho=1e-3"
+    assert CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1 == 27_160
+    assert H5_MAX_ROUNDS == 34_200
+    assert SIGMA_START == 34_201
+    assert approx(confirmatory_alpha(0.00625, 2), 0.003125)
     ok, _ = h5_build_ready(
-        {"commit": "PLACEHOLDER", "param_hash": "PLACEHOLDER", "tuned_uci_path": "", "notes": ""}
+        {
+            "commit": "PLACEHOLDER",
+            "param_hash": "PLACEHOLDER",
+            "selection_rule": "x",
+            "selection_rule_declared_before_first_fit": True,
+        }
     )
     assert not ok
     ok2, _ = h5_build_ready(
-        {"commit": "abc123", "param_hash": "deadbeef", "tuned_uci_path": "x", "notes": ""}
+        {
+            "commit": "abc123",
+            "param_hash": "deadbeef",
+            "selection_rule": "lowest Texel MSE",
+            "selection_rule_declared_before_first_fit": True,
+        }
     )
     assert ok2
 
 
 def test_confirmatory_refuses_random_order() -> None:
-    from harness.book import assert_confirmatory_order
+    from harness.book import assert_confirmatory_order, assert_h5_rounds, assert_no_wrap
 
     assert_confirmatory_order("sequential")
     try:
@@ -103,6 +124,28 @@ def test_confirmatory_refuses_random_order() -> None:
         raise AssertionError("expected refuse")
     except RuntimeError as exc:
         assert "N-D" in str(exc)
+    assert_no_wrap(start_1based=34201, rounds=500, slice_end=34700)
+    try:
+        assert_no_wrap(start_1based=34201, rounds=501, slice_end=34700)
+        raise AssertionError("expected wrap refuse")
+    except RuntimeError:
+        pass
+    try:
+        assert_h5_rounds(34201)
+        raise AssertionError("expected H5 cap refuse")
+    except RuntimeError:
+        pass
+
+
+def test_ava_prime_pass_criteria() -> None:
+    from harness.registration import AVA_PRIME_DIAGNOSTIC
+
+    g = {"ptnml": [1, 0, 10, 0, 2], "llr": 0.1}
+    occupied = sum(1 for c in g["ptnml"] if c > 0)
+    assert occupied >= AVA_PRIME_DIAGNOSTIC["pass_criteria"]["min_occupied_ptnml_bins"]
+    assert math.isfinite(g["llr"])
+    # Middle-only fails the diagnostic (≥2 bins required).
+    assert sum(1 for c in [0, 0, 80, 0, 0] if c > 0) < 2
 
 
 def test_sigma_pg_formula() -> None:

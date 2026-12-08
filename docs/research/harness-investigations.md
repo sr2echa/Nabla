@@ -61,12 +61,14 @@ Generated during harness v1 bring-up (Ordo 1.0 `-h` on the Linux binary).
 
 ---
 
-## (c) Evaluator N-A…N-F binding (2026-12-08)
+## (c) Amendment A1-rev1 (2026-12-08)
 
-See [`harness-registration.md`](harness-registration.md). Summary:
+See [`harness-registration.md`](harness-registration.md).
 
-- Primary track: `tc=10+0.1 nodes=1000000000`; per-move `budget_exhausted` log + ≥1k replay.
-- H5 one-build placeholders in `h5_build.json`; merge/ship on H5 only; α scoped to sequential/TOST; H2 = intersection.
-- H5 truncate at 20 000 rounds with 98.75% CI fallback; expected games ~8–40k; +5 power ≈40%.
-- Seeded book shuffle + `order=sequential`; refuse `order=random` on confirmatory.
-- A-vs-A → determinism (all pairs 1-1) + A-vs-A′ (`Param_chi` 350→351) + σ_pg@T=0 ≥500 pairs.
+- Confirmatory + sigma: **nodes-only** (`nodes=1000000000`, no `tc=`).
+- Post-run: any time forfeit or L2→L1 demotion ⇒ invalid run.
+- Clock-only L2@10+0.1 = **27 160** nodes (integer division).
+- H5 undecided at 20k = **INCONCLUSIVE**; 98.75% CI info only.
+- Build selector: fit-1 ρ∈{1e-4,1e-3}, full-val f64; relative tie <1e-3 → ρ=1e-3; T-a/b/c/sat block, T-edge does not.
+- Books: 8moves `5835239f…`, noob `2011193b…` (150 932); shuffle once; FEN overlap 0.
+- Slices 1-based: H5 1..N≤34200; sigma 34201×500; A′ noob 1..≤20k; explor. 20001×28000.

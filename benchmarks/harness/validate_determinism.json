@@ -38,6 +38,9 @@
         2.9444389791664403
       ],
       "confirmatory": false,
+      "alpha_nominal": 0.05,
+      "alpha_effective": 0.05,
+      "game_screened_builds_k": 1,
       "stopped_reason": "sprt_continue"
     },
     "structural": true
@@ -81,6 +84,9 @@
         2.9444389791664403
       ],
       "confirmatory": false,
+      "alpha_nominal": 0.05,
+      "alpha_effective": 0.05,
+      "game_screened_builds_k": 1,
       "stopped_reason": "sprt_continue"
     },
     "structural": true
@@ -124,6 +130,9 @@
         2.9444389791664403
       ],
       "confirmatory": false,
+      "alpha_nominal": 0.05,
+      "alpha_effective": 0.05,
+      "game_screened_builds_k": 1,
       "stopped_reason": "sprt_continue"
     },
     "structural": true

@@ -1,14 +1,17 @@
 {
   "tag": "det_L1",
-  "track": "primary_tc_nodes",
+  "track": "primary_nodes",
   "label": "exploratory_determinism",
   "confirmatory": false,
   "engine_a": "Nabla-L1-A",
   "engine_b": "Nabla-L1-B",
   "level": 1,
-  "tc": "10+0.1",
+  "tc": null,
   "nodes": 1000000000,
+  "nodes_only": true,
   "book": "8moves_v3.pgn.shuf",
+  "opening_start_1based": 1,
+  "slice_end": 34700,
   "book_sha256": "0a6876c64275bb3127ca5880e357c9cdaca32bfccb8b22ce2c688d0117ac2115",
   "book_positions": 34700,
   "opening_order": "sequential",
@@ -22,7 +25,7 @@
   "binary_sha256": "b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398",
   "param_hash": "c3deee9880eb64dc",
   "fastchess_version": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)",
-  "wall_s": 4.54,
+  "wall_s": 3.5,
   "cmd": [
     "/agent/repos/Nabla/tools/bench-bin/fastchess",
     "-engine",
@@ -31,7 +34,6 @@
     "option.Level=1",
     "option.Temperature=0",
     "option.Telemetry=true",
-    "tc=10+0.1",
     "nodes=1000000000",
     "-engine",
     "cmd=/agent/repos/Nabla/target/release/nabla",
@@ -39,12 +41,12 @@
     "option.Level=1",
     "option.Temperature=0",
     "option.Telemetry=true",
-    "tc=10+0.1",
     "nodes=1000000000",
     "-openings",
     "file=/agent/repos/Nabla/tools/bench-bin/8moves_v3.pgn.shuf",
     "format=pgn",
     "order=sequential",
+    "start=1",
     "-srand",
     "20261209",
     "-rounds",
@@ -106,6 +108,9 @@
       2.9444389791664403
     ],
     "confirmatory": false,
+    "alpha_nominal": 0.05,
+    "alpha_effective": 0.05,
+    "game_screened_builds_k": 1,
     "stopped_reason": "sprt_continue"
   },
   "fastchess": {
@@ -124,27 +129,27 @@
   "pgn": {
     "pgn": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.pgn",
     "pgn_zst": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.pgn.zst",
-    "raw_bytes": 247564,
-    "zst_bytes": 27780,
+    "raw_bytes": 247084,
+    "zst_bytes": 27472,
     "raw_mb": 0.236,
     "zst_mb": 0.026
   },
   "log": {
     "log": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.log",
     "log_zst": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.log.zst",
-    "raw_bytes": 9190267,
-    "zst_bytes": 458977,
-    "raw_mb": 8.765,
-    "zst_mb": 0.438,
+    "raw_bytes": 8933475,
+    "zst_bytes": 432938,
+    "raw_mb": 8.52,
+    "zst_mb": 0.413,
     "raw_deleted": true
   },
   "moves_log": {
     "moves_jsonl": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.moves.jsonl",
     "moves_jsonl_zst": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.moves.jsonl.zst",
-    "raw_bytes": 3700090,
-    "zst_bytes": 75496,
-    "raw_mb": 3.529,
-    "zst_mb": 0.072
+    "raw_bytes": 3637041,
+    "zst_bytes": 71265,
+    "raw_mb": 3.469,
+    "zst_mb": 0.068
   },
   "telemetry_moves": 6114,
   "budget_exhausted_moves": 0,
@@ -180,6 +185,15 @@
     "legacy_budget_strings": 0,
     "nodes": 1000000000,
     "level": 1
+  },
+  "post_run_validator": {
+    "ok": true,
+    "time_forfeit_count": 0,
+    "time_forfeit_opening_indices": [],
+    "time_forfeits": [],
+    "l2_to_l1_demotion_count": 0,
+    "l2_to_l1_demotions_sample": [],
+    "invalid_reason": null
   },
   "llr_log": "/agent/repos/Nabla/benchmarks/harness/artifacts/det_L1/det_L1.llr.jsonl"
 }

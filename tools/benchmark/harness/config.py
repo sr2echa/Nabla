@@ -1,4 +1,4 @@
-"""Harness configuration: primary track, anchors, paths."""
+"""Harness configuration: primary track, anchors, paths (audit v3.3)."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ ORDO = BIN_DIR / "ordo"
 BOOK_8MOVES = BIN_DIR / "8moves_v3.pgn"
 BOOK_8MOVES_SHUF = BIN_DIR / "8moves_v3.pgn.shuf"
 BOOK_NOOB = BIN_DIR / "noob_3moves.epd"
+BOOK_NOOB_SHUF = BIN_DIR / "noob_3moves.epd.shuf"
+SECOND_BOOK = BOOK_NOOB_SHUF
 
 BASE_SEED = 20261208
 BOOK_SHUFFLE_SEED = 20261208
@@ -31,15 +33,15 @@ THREADS = 1
 HASH_MB = 16
 CONCURRENCY = 2
 
-# N-B primary track: clock + huge nodes so soft clock→node budget never binds.
-PRIMARY_TC = "10+0.1"
+# v3.3: nodes-only by default. tc is optional pending Project Lead clock ruling.
+PRIMARY_TC: str | None = None
 PRIMARY_NODES = 1_000_000_000
-PRIMARY_TRACK = "primary_tc_nodes"
+PRIMARY_TRACK = "primary_nodes"
+CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1 = 27_160
 
-# Smallest Param_* UCI step: integers are ×1000 (04 / uci).
 AVA_PRIME_PARAM = "chi"
-AVA_PRIME_BASE_MILLI = 350  # default chi=0.35
-AVA_PRIME_PERTURB_MILLI = 351  # +0.001
+AVA_PRIME_BASE_MILLI = 350
+AVA_PRIME_PERTURB_MILLI = 351
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -172,16 +174,20 @@ def engine_fastchess_args(
         parts.append(f"depth={cfg.depth}")
         return parts
 
-    # N-B: primary Nabla (and peers in primary matches) get BOTH tc and nodes.
-    use_tc = cfg.tc or tc or PRIMARY_TC
+    # Resolve nodes / optional tc. Engine-level overrides win.
     use_nodes = cfg.nodes if cfg.nodes is not None else nodes
+    use_tc = cfg.tc if cfg.tc is not None else tc
+
     if track == PRIMARY_TRACK and cfg.kind == "nabla":
-        parts.append(f"tc={use_tc}")
         parts.append(f"nodes={PRIMARY_NODES if use_nodes is None else use_nodes}")
-    elif use_nodes is not None:
-        parts.append(f"nodes={use_nodes}")
-        if use_tc:
+        if use_tc:  # optional; omit by default (v3.3)
             parts.append(f"tc={use_tc}")
-    else:
+        return parts
+
+    if use_nodes is not None:
+        parts.append(f"nodes={use_nodes}")
+    if use_tc:
         parts.append(f"tc={use_tc}")
+    if use_nodes is None and not use_tc:
+        raise ValueError(f"engine {cfg.name} needs nodes= or tc=")
     return parts
