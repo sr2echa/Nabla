@@ -4541,6 +4541,13 @@ def test_dual_write_finalize_succeeds() -> None:
     assert "evidence_pending_finalize" not in out["structural"]["failures"]
 
 
+def test_session_real_store_touch_count_zero() -> None:
+    """PL §3: no test may have touched the real registered store (count == 0)."""
+    cf = sys.modules.get("conftest") or sys.modules.get("tests.conftest")
+    assert cf is not None
+    assert len(cf._SESSION_VIOLATIONS) == 0
+
+
 def test_mb_audit_hook_catches_real_store_touch(tmp_path: pathlib.Path) -> None:
     """M-b: pytest-in-subprocess probe that stats/opens/lists the real store fails."""
     import subprocess
