@@ -28,6 +28,11 @@ _GUARD_PREFIX_OVERRIDE: str | None = None
 
 
 def _guard_prefixes() -> tuple[str, str]:
+    # Hazard: subprocess probes retarget via env so they never name the real store.
+    env_override = os.environ.get("NABLA_TEST_GUARD_PREFIX")
+    if env_override:
+        p = os.path.normpath(env_override)
+        return p, p
     if _GUARD_PREFIX_OVERRIDE:
         p = os.path.normpath(_GUARD_PREFIX_OVERRIDE)
         return p, p
@@ -95,7 +100,10 @@ def _audit_store_guard(event: str, args: tuple) -> None:
 
 def _wrap_os_fn(name: str, orig: Callable[..., Any]) -> Callable[..., Any]:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if args:
+        if name in {"symlink", "link"} and len(args) > 1:
+            # Destination link path is what must not land under the store.
+            _check_path(f"os.{name}", args[1])
+        elif args:
             _check_path(f"os.{name}", args[0])
         if name == "rename" and len(args) > 1:
             _check_path(f"os.{name}", args[1])
@@ -133,6 +141,12 @@ def _install_fs_wrappers() -> None:
         "unlink",
         "rmdir",
         "rename",
+        "symlink",
+        "link",
+        "chmod",
+        "chown",
+        "truncate",
+        "utime",
     ):
         if hasattr(os, name):
             setattr(os, name, _wrap_os_fn(name, getattr(os, name)))
@@ -165,6 +179,8 @@ def _install_fs_wrappers() -> None:
         "iterdir",
         "mkdir",
         "open",
+        "symlink_to",
+        "chmod",
     ):
         if hasattr(pathlib.Path, name):
             setattr(

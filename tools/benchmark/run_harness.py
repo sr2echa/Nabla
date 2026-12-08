@@ -36,10 +36,12 @@ from harness.config import (  # noqa: E402
 from harness.match import (  # noqa: E402
     BENCH_PHASE_ENV,
     PGN_EXPORT_DIR_ENV,
+    atomic_write_text,
     ensure_pgn_export_ready,
     finalize_evidence,
     finalize_run_outcome,
     force_bench_phase_export,
+    promote_invalid_to_usable_json,
     run_match,
 )
 from harness.registration import (  # noqa: E402
@@ -962,10 +964,10 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
 
 
 def cmd_finalize_evidence(args: argparse.Namespace) -> None:
-    """Phase (b): attach ``bench/evidence`` blob sha after a cloud-agent commit.
+    """Phase (b): verify ``bench/evidence`` commit + store blob; recompute usable.
 
-    Compares the branch blob sha256 against the store copy recorded in the
-    result JSON. On mismatch / missing fields → INVALID. Never runs ``git push``.
+    Does not trust a caller-supplied blob sha — hashes come from git cat-file
+    and a re-read of the store copy. ``ok`` is true only when ``usable`` is true.
     """
     path = pathlib.Path(args.result_json)
     if not path.is_file():
@@ -973,12 +975,29 @@ def cmd_finalize_evidence(args: argparse.Namespace) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SystemExit("finalize-evidence: result JSON must be an object")
+    repo = pathlib.Path(args.repo)
     updated = finalize_evidence(
         data,
-        branch_sha256=str(args.branch_sha256),
+        repo=repo,
+        run_id=str(args.run_id),
         branch_commit_sha=str(args.branch_commit_sha),
+        remote=str(getattr(args, "remote", "origin") or "origin"),
     )
-    path.write_text(json.dumps(updated, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    body = json.dumps(updated, indent=2, sort_keys=True) + "\n"
+    usable = bool(updated.get("usable"))
+    if usable:
+        out_path = promote_invalid_to_usable_json(path, body)
+    else:
+        # Stay INVALID: rewrite the INVALID path (or demote .json → .INVALID.json).
+        if path.name.endswith(".INVALID.json"):
+            out_path = path
+            atomic_write_text(out_path, body)
+        else:
+            stem = path.name[: -len(".json")] if path.name.endswith(".json") else path.stem
+            out_path = path.with_name(f"{stem}.INVALID.json")
+            atomic_write_text(out_path, body)
+            if path.is_file() and path != out_path:
+                path.unlink()
     status = (
         (updated.get("pgn") or {}).get("evidence_status")
         if isinstance(updated.get("pgn"), dict)
@@ -987,17 +1006,18 @@ def cmd_finalize_evidence(args: argparse.Namespace) -> None:
     print(
         json.dumps(
             {
-                "ok": status == "FINALIZED" and not updated.get("invalid"),
+                "ok": usable,
+                "usable": usable,
                 "evidence_status": status,
                 "invalid": updated.get("invalid"),
                 "invalid_reason": updated.get("invalid_reason"),
-                "path": str(path),
+                "path": str(out_path),
             },
             indent=2,
             sort_keys=True,
         )
     )
-    if status != "FINALIZED" or updated.get("invalid"):
+    if not usable:
         raise SystemExit(1)
 
 
@@ -1145,8 +1165,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "finalize-evidence",
         help=(
-            "phase (b) dual-write: verify bench/evidence blob sha256 against "
-            "the store copy in a result JSON (cloud agent supplies branch sha)"
+            "phase (b) dual-write: verify bench/evidence commit + store blob "
+            "(hashes read from git/store; not trusted as input strings)"
         ),
     )
     sp.add_argument(
@@ -1156,16 +1176,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="path to the run result JSON written with evidence_status=PENDING",
     )
     sp.add_argument(
-        "--branch-sha256",
+        "--repo",
+        type=pathlib.Path,
+        required=True,
+        help="git repo that holds (or remotes) the bench/evidence branch",
+    )
+    sp.add_argument(
+        "--run-id",
         type=str,
         required=True,
-        help="sha256 of the committed blob on bench/evidence (read back after commit)",
+        help="run id; blob path is evidence/<run_id>/<run_id>.pgn.zst",
     )
     sp.add_argument(
         "--branch-commit-sha",
         type=str,
         required=True,
         help="git commit sha on bench/evidence that holds the blob",
+    )
+    sp.add_argument(
+        "--remote",
+        type=str,
+        default="origin",
+        help="git remote name used to confirm the commit was pushed (default: origin)",
     )
     sp.set_defaults(func=cmd_finalize_evidence)
     return p

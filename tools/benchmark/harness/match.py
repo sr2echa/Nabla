@@ -496,25 +496,242 @@ def evidence_staging_path(run_id: str) -> pathlib.Path:
     return ART_DIR / "evidence_staging" / safe / f"{safe}.pgn.zst"
 
 
+def evidence_relpath(run_id: str) -> str:
+    """Canonical blob path on ``bench/evidence``."""
+    return f"evidence/{run_id}/{run_id}.pgn.zst"
+
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def validate_evidence_run_id(run_id: str) -> str:
+    """Refuse empty / ``.`` / ``..`` / path-escape run ids."""
+    rid = str(run_id or "").strip()
+    if not rid or rid in {".", ".."} or not _RUN_ID_RE.fullmatch(rid):
+        raise RuntimeError(f"invalid evidence run_id: {run_id!r}")
+    if "/" in rid or "\\" in rid:
+        raise RuntimeError(f"invalid evidence run_id path escape: {run_id!r}")
+    return rid
+
+
+def _git(
+    *args: str,
+    cwd: pathlib.Path | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd is not None else None,
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def verify_evidence_commit_on_branch(
+    *,
+    repo: pathlib.Path,
+    commit_sha: str,
+    remote: str = "origin",
+) -> str:
+    """Confirm ``commit_sha`` is a real commit reachable from ``bench/evidence``.
+
+    Checks local tip ancestry and the remote tip (``ls-remote`` + fetch +
+    ``merge-base --is-ancestor``). Rejects fake or unpushed shas.
+    """
+    repo = pathlib.Path(repo)
+    commit = str(commit_sha or "").strip()
+    if not commit:
+        raise RuntimeError("evidence_finalize_missing_branch_commit")
+    try:
+        resolved = _git(
+            "rev-parse", "--verify", f"{commit}^{{commit}}", cwd=repo
+        ).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("evidence_finalize_commit_not_found") from exc
+    local_ok = (
+        _git(
+            "merge-base",
+            "--is-ancestor",
+            resolved,
+            f"refs/heads/{EVIDENCE_BRANCH}",
+            cwd=repo,
+            check=False,
+        ).returncode
+        == 0
+    )
+    if not local_ok:
+        raise RuntimeError("evidence_finalize_commit_not_on_local_branch")
+    ls = _git(
+        "ls-remote",
+        remote,
+        f"refs/heads/{EVIDENCE_BRANCH}",
+        cwd=repo,
+        check=False,
+    )
+    if ls.returncode != 0 or not str(ls.stdout or "").strip():
+        raise RuntimeError("evidence_finalize_remote_branch_missing")
+    remote_sha = str(ls.stdout).split()[0].strip()
+    fetch = _git(
+        "fetch",
+        "--no-tags",
+        remote,
+        f"refs/heads/{EVIDENCE_BRANCH}",
+        cwd=repo,
+        check=False,
+    )
+    if fetch.returncode != 0:
+        raise RuntimeError("evidence_finalize_remote_fetch_failed")
+    remote_ok = (
+        _git(
+            "merge-base",
+            "--is-ancestor",
+            resolved,
+            remote_sha,
+            cwd=repo,
+            check=False,
+        ).returncode
+        == 0
+    )
+    if not remote_ok:
+        raise RuntimeError("evidence_finalize_commit_not_on_remote_branch")
+    return resolved
+
+
+def hash_blob_at_commit(
+    *,
+    repo: pathlib.Path,
+    commit_sha: str,
+    relpath: str,
+) -> str:
+    """sha256 of the blob at ``relpath`` in ``commit_sha`` (git cat-file)."""
+    try:
+        blob = _git(
+            "rev-parse",
+            f"{commit_sha}:{relpath}",
+            cwd=repo,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("evidence_finalize_blob_path_missing") from exc
+    raw = subprocess.run(
+        ["git", "cat-file", "-p", blob],
+        cwd=str(repo),
+        capture_output=True,
+        check=True,
+    ).stdout
+    return hashlib.sha256(raw).hexdigest()
+
+
+def recompute_usable_after_evidence(result: dict[str, Any]) -> dict[str, Any]:
+    """Clear evidence-pending markers and recompute ``usable`` from all checks."""
+    out = dict(result)
+    structural = dict(out.get("structural") or {})
+    failures = [
+        f
+        for f in (structural.get("failures") or [])
+        if f != "evidence_pending_finalize"
+    ]
+    structural["failures"] = failures
+    structural["passed"] = len(failures) == 0
+    out["structural"] = structural
+
+    reason = out.get("invalid_reason")
+    if isinstance(reason, str) and (
+        reason.startswith("evidence_") or reason == "evidence_pending_finalize"
+    ):
+        out.pop("invalid_reason", None)
+
+    gsprt = dict(out.get("gsprt") or {})
+    if gsprt.get("stopped_reason") == "evidence_pending_finalize":
+        gsprt.pop("stopped_reason", None)
+        if gsprt.get("decision") == "invalid_run" and structural["passed"]:
+            gsprt["decision"] = "evidence_finalized"
+        out["gsprt"] = gsprt
+
+    post = out.get("post")
+    post_ok = True if not isinstance(post, dict) else bool(post.get("ok", True))
+    pgn = out.get("pgn") if isinstance(out.get("pgn"), dict) else {}
+    evidence_ok = pgn.get("evidence_status") == EVIDENCE_STATUS_FINALIZED
+    export_ok = True
+    if out.get("registered") is True and not pgn.get("pgn_export"):
+        export_ok = False
+        if "pgn_export_missing" not in failures:
+            failures = list(failures) + ["pgn_export_missing"]
+            structural["failures"] = failures
+            structural["passed"] = False
+            out["structural"] = structural
+
+    usable = bool(structural["passed"]) and post_ok and evidence_ok and export_ok
+    leftover = out.get("invalid_reason")
+    if isinstance(leftover, str) and leftover.strip():
+        usable = False
+    out["usable"] = usable
+    out["invalid"] = not usable
+    if not usable and not out.get("invalid_reason"):
+        if not evidence_ok:
+            out["invalid_reason"] = "evidence_not_finalized"
+        elif not structural["passed"]:
+            out["invalid_reason"] = "structural_failures_remain"
+        elif not post_ok:
+            out["invalid_reason"] = "post_failed"
+        else:
+            out["invalid_reason"] = "finalize_not_usable"
+    if usable:
+        out.pop("invalid_reason", None)
+    return out
+
+
+def atomic_write_text(path: pathlib.Path, body: str) -> None:
+    """Write ``path``, fsync, and close (no rename dance required by F1)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def promote_invalid_to_usable_json(result_path: pathlib.Path, body: str) -> pathlib.Path:
+    """F1: write ``<stem>.json``, fsync, then unlink ``<stem>.INVALID.json``."""
+    result_path = pathlib.Path(result_path)
+    name = result_path.name
+    if name.endswith(".INVALID.json"):
+        stem = name[: -len(".INVALID.json")]
+        usable_path = result_path.with_name(f"{stem}.json")
+        invalid_path = result_path
+    elif name.endswith(".json"):
+        stem = name[: -len(".json")]
+        usable_path = result_path
+        invalid_path = result_path.with_name(f"{stem}.INVALID.json")
+    else:
+        raise RuntimeError(f"finalize-evidence: unexpected result name: {name}")
+    atomic_write_text(usable_path, body)
+    if invalid_path.is_file() and invalid_path != usable_path:
+        invalid_path.unlink()
+    return usable_path
+
+
 def finalize_evidence(
     result: dict[str, Any],
     *,
-    branch_sha256: str,
+    repo: pathlib.Path,
+    run_id: str,
     branch_commit_sha: str,
+    remote: str = "origin",
 ) -> dict[str, Any]:
-    """Phase (b): verify branch blob sha against store sha; record both.
+    """Phase (b): verify git blob + store copy; recompute usable (F1/F2).
 
-    On mismatch or missing store sha → INVALID evidence failure.
+    Does **not** trust a caller-supplied blob sha string — hashes are read from
+    the store file and from ``git cat-file`` at the verified commit.
     """
-    pgn = result.get("pgn") if isinstance(result.get("pgn"), dict) else {}
-    store_sha = str(
-        pgn.get("evidence_store_sha256") or pgn.get("pgn_export_sha256") or ""
-    ).strip()
-    branch_sha = str(branch_sha256 or "").strip().lower()
-    commit = str(branch_commit_sha or "").strip()
+    rid = validate_evidence_run_id(run_id)
+    relpath = evidence_relpath(rid)
     out = dict(result)
-    out_pgn = dict(pgn)
-    if not store_sha:
+    out_pgn = dict(out.get("pgn") if isinstance(out.get("pgn"), dict) else {})
+    recorded = str(
+        out_pgn.get("evidence_store_sha256") or out_pgn.get("pgn_export_sha256") or ""
+    ).strip().lower()
+    store_path = out_pgn.get("pgn_export")
+    if not recorded:
         out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
         out_pgn["evidence_error"] = "missing_store_sha256"
         out["usable"] = False
@@ -522,56 +739,66 @@ def finalize_evidence(
         out["invalid_reason"] = "evidence_finalize_missing_store_sha"
         out["pgn"] = out_pgn
         return out
-    if not branch_sha:
+    if not store_path:
         out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
-        out_pgn["evidence_error"] = "missing_branch_sha256"
+        out_pgn["evidence_error"] = "missing_pgn_export_path"
         out["usable"] = False
         out["invalid"] = True
-        out["invalid_reason"] = "evidence_finalize_missing_branch_sha"
+        out["invalid_reason"] = "evidence_finalize_missing_store_path"
         out["pgn"] = out_pgn
         return out
-    if not commit:
+    refuse_real_store_path_in_test(store_path, via="finalize_evidence.store")
+    store_file = pathlib.Path(store_path)
+    if not store_file.is_file():
         out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
-        out_pgn["evidence_error"] = "missing_branch_commit_sha"
+        out_pgn["evidence_error"] = "store_file_missing"
         out["usable"] = False
         out["invalid"] = True
-        out["invalid_reason"] = "evidence_finalize_missing_branch_commit"
+        out["invalid_reason"] = "evidence_finalize_store_missing"
         out["pgn"] = out_pgn
         return out
-    if branch_sha != store_sha.lower():
+
+    try:
+        commit = verify_evidence_commit_on_branch(
+            repo=pathlib.Path(repo),
+            commit_sha=branch_commit_sha,
+            remote=remote,
+        )
+        blob_sha = hash_blob_at_commit(
+            repo=pathlib.Path(repo), commit_sha=commit, relpath=relpath
+        )
+    except RuntimeError as exc:
+        code = str(exc)
+        out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
+        out_pgn["evidence_error"] = code
+        out["usable"] = False
+        out["invalid"] = True
+        out["invalid_reason"] = code
+        out["pgn"] = out_pgn
+        return out
+
+    store_sha = hashlib.sha256(store_file.read_bytes()).hexdigest()
+    if not (store_sha == blob_sha == recorded):
         out_pgn["evidence_status"] = EVIDENCE_STATUS_FAILED
         out_pgn["evidence_error"] = "store_branch_sha_mismatch"
-        out_pgn["evidence_branch_sha256"] = branch_sha
+        out_pgn["evidence_branch_sha256"] = blob_sha
         out_pgn["evidence_store_sha256"] = store_sha
+        out_pgn["evidence_recorded_sha256"] = recorded
         out["usable"] = False
         out["invalid"] = True
         out["invalid_reason"] = "evidence_finalize_sha_mismatch"
         out["pgn"] = out_pgn
         return out
+
     out_pgn["evidence_status"] = EVIDENCE_STATUS_FINALIZED
-    out_pgn["evidence_branch_sha256"] = branch_sha
+    out_pgn["evidence_branch_sha256"] = blob_sha
     out_pgn["evidence_store_sha256"] = store_sha
     out_pgn["evidence_branch_commit_sha"] = commit
     out_pgn["evidence_branch"] = EVIDENCE_BRANCH
+    out_pgn["evidence_relpath"] = relpath
     out_pgn.pop("evidence_error", None)
     out["pgn"] = out_pgn
-    # Drop evidence-only INVALID markers; other failures stay.
-    reason = out.get("invalid_reason")
-    if isinstance(reason, str) and reason.startswith("evidence_"):
-        out.pop("invalid_reason", None)
-        out["invalid"] = False
-    if isinstance(out.get("structural"), dict):
-        failures = [
-            f
-            for f in (out["structural"].get("failures") or [])
-            if f != "evidence_pending_finalize"
-        ]
-        structural = dict(out["structural"])
-        structural["failures"] = failures
-        if not failures:
-            structural["passed"] = True
-        out["structural"] = structural
-    return out
+    return recompute_usable_after_evidence(out)
 
 
 # Evaluator S1: fastchess prints LLR to 2 decimals; ITP approx error ~6e-4.

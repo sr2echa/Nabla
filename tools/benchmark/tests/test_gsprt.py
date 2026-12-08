@@ -4271,7 +4271,11 @@ def test_lb_unregistered_invalid_does_not_export(
 def test_l1_unregistered_sprt_invalid_does_not_export(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """L1: refuse unregistered export after a final SPRT INVALID verdict."""
+    """L1: refuse unregistered export after a final SPRT INVALID verdict.
+
+    Distinct A/B param hashes (both expected) so only the SPRT/ΔLLR verdict
+    invalidates — not a structural hash mismatch.
+    """
     from harness.config import EngineConfig
     from harness import match as match_mod
     from harness.match import BENCH_PHASE_ENV, run_match
@@ -4288,7 +4292,8 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         '[Event "o2"]\n[Result "*"]\n\n1. d4 *\n',
         encoding="utf-8",
     )
-    ph = "cccccccccccccccc"
+    ph_a, ph_b = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    assert ph_a != ph_b
     pgn = (
         '[Event "a"]\n[White "Nabla-A"]\n[Black "Nabla-B"]\n[Result "1/2-1/2"]\n\n'
         "1. e4 e5 1/2-1/2\n"
@@ -4297,15 +4302,15 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         [
             "0 Nabla-A <--- position startpos",
             "0 Nabla-A <--- go nodes 1000000000",
-            _tel_line("Nabla-A", 1, ph),
+            _tel_line("Nabla-A", 1, ph_a),
             "0 Nabla-A ---> bestmove e2e4",
             "0 Nabla-B <--- position startpos moves e2e4",
             "0 Nabla-B <--- go nodes 1000000000",
-            _tel_line("Nabla-B", 1, ph),
+            _tel_line("Nabla-B", 1, ph_b),
             "0 Nabla-B ---> bestmove e7e5",
         ]
     )
-    # Continue before cap (1 game, rounds=2) → sprt_continue_before_cap_error.
+    # Continue before cap (1 game, rounds=2) → SPRT INVALID (ΔLLR / continue).
     stdout = (
         "Games: 1, Wins: 0, Losses: 0, Draws: 1\n"
         "Ptnml(0-2): [0, 0, 1, 0, 0]\n"
@@ -4329,8 +4334,8 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         label="exploratory",
         opening_order="sequential",
         confirmatory=False,
-        expected_param_hash=ph,
-        expected_hashes_by_engine={"Nabla-A": ph, "Nabla-B": ph},
+        expected_param_hash=ph_a,
+        expected_hashes_by_engine={"Nabla-A": ph_a, "Nabla-B": ph_b},
         do_replay=False,
         abort_on_structural_fail=False,
         write_summary_json=False,
@@ -4338,11 +4343,16 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         inject={"stdout": stdout, "pgn": pgn, "log": log},
     )
     assert r["usable"] is False
+    # Distinct expected hashes matched — no structural hash-mismatch failure.
+    fail_blob = json.dumps(r.get("structural") or {})
+    assert "param_hash" not in fail_blob.lower()
+    assert "hash mismatch" not in fail_blob.lower()
     reason = str(r["gsprt"].get("stopped_reason") or "")
     assert reason.startswith("sprt_") and reason.endswith("_error"), reason
     assert r["pgn"].get("pgn_export") is None
     assert r["pgn"].get("pgn_export_skipped") == "export_refused_unregistered_invalid"
     assert set(export_dir.glob("*")) == before
+    assert list(export_dir.iterdir()) == [], "no export file may exist"
 
 
 @pytest.mark.parametrize(
@@ -4351,17 +4361,23 @@ def test_l1_unregistered_sprt_invalid_does_not_export(
         "os.stat",
         "os.lstat",
         "os.listdir",
+        "os.scandir",
+        "os.mkdir",
         "os.access",
         "Path.exists",
+        "Path.is_dir",
         "Path.resolve",
         "Path.stat",
         "builtins.open",
     ],
 )
 def test_m1_per_call_store_guard_probes(probe_kind: str, tmp_path: pathlib.Path) -> None:
-    """M1: each FS entry point aborts on the real registered prefix (no touch)."""
+    """M1: each FS entry point aborts on a fake guarded prefix (never real store)."""
     import subprocess
 
+    fake_root = tmp_path / "fake_store_guard"
+    fake_root.mkdir()
+    guard = str(fake_root.resolve())
     tests_dir = ROOT / "tools" / "benchmark" / "tests"
     probe = tests_dir / f"_tmp_m1_probe_{probe_kind.replace('.', '_')}.py"
     probe.write_text(
@@ -4369,31 +4385,42 @@ def test_m1_per_call_store_guard_probes(probe_kind: str, tmp_path: pathlib.Path)
 import os
 import pathlib
 
-REAL = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
+FAKE = {guard!r}
 
 def test_probe_{probe_kind.replace(".", "_")}():
     kind = {probe_kind!r}
     if kind == "os.stat":
-        os.stat(REAL)
+        os.stat(FAKE)
     elif kind == "os.lstat":
-        os.lstat(REAL)
+        os.lstat(FAKE)
     elif kind == "os.listdir":
-        os.listdir(REAL)
+        os.listdir(FAKE)
+    elif kind == "os.scandir":
+        next(os.scandir(FAKE), None)
+    elif kind == "os.mkdir":
+        os.mkdir(os.path.join(FAKE, "nested_probe"))
     elif kind == "os.access":
-        os.access(REAL, os.R_OK)
+        os.access(FAKE, os.R_OK)
     elif kind == "Path.exists":
-        pathlib.Path(REAL).exists()
+        pathlib.Path(FAKE).exists()
+    elif kind == "Path.is_dir":
+        pathlib.Path(FAKE).is_dir()
     elif kind == "Path.resolve":
-        pathlib.Path(REAL).resolve(strict=False)
+        pathlib.Path(FAKE).resolve(strict=False)
     elif kind == "Path.stat":
-        pathlib.Path(REAL).stat()
+        pathlib.Path(FAKE).stat()
     elif kind == "builtins.open":
-        open(os.path.join(REAL, "probe.txt"), "w").close()
+        open(os.path.join(FAKE, "probe.txt"), "w").close()
     else:
         raise AssertionError(kind)
 ''',
         encoding="utf-8",
     )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "tools" / "benchmark"),
+        "NABLA_TEST_GUARD_PREFIX": guard,
+    }
     try:
         proc = subprocess.run(
             [
@@ -4410,7 +4437,7 @@ def test_probe_{probe_kind.replace(".", "_")}():
             capture_output=True,
             text=True,
             check=False,
-            env={**os.environ, "PYTHONPATH": str(ROOT / "tools" / "benchmark")},
+            env=env,
         )
     finally:
         probe.unlink(missing_ok=True)
@@ -4420,7 +4447,6 @@ def test_probe_{probe_kind.replace(".", "_")}():
         "session store guard" in combined.lower()
         or "registered path" in combined.lower()
         or "guard:" in combined.lower()
-        or "test mode refuses" in combined.lower()
     ), combined
 
 
@@ -4441,23 +4467,94 @@ def test_m2_norm_path_is_lexical_no_resolve(tmp_path: pathlib.Path) -> None:
     assert str(got) == os.path.normpath(os.path.abspath(str(link / "c")))
 
 
+def _init_tmp_evidence_repos(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """Create a work clone + bare origin for bench/evidence tests (tmp only)."""
+    import subprocess
+
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.check_call(["git", "init", "--bare", str(bare)])
+    subprocess.check_call(["git", "init", str(work)])
+    subprocess.check_call(
+        ["git", "-C", str(work), "remote", "add", "origin", str(bare)]
+    )
+    subprocess.check_call(
+        ["git", "-C", str(work), "config", "user.email", "t@example.com"]
+    )
+    subprocess.check_call(
+        ["git", "-C", str(work), "config", "user.name", "Test"]
+    )
+    (work / "README").write_text("seed\n", encoding="utf-8")
+    subprocess.check_call(["git", "-C", str(work), "add", "README"])
+    subprocess.check_call(["git", "-C", str(work), "commit", "-m", "seed"])
+    # Seed main on bare so origin exists; evidence branch created by script/tests.
+    subprocess.check_call(
+        ["git", "-C", str(work), "branch", "-M", "main"]
+    )
+    subprocess.check_call(
+        ["git", "-C", str(work), "push", "-u", "origin", "main"]
+    )
+    return work, bare
+
+
+def _commit_evidence_blob(
+    work: pathlib.Path,
+    *,
+    run_id: str,
+    payload: bytes,
+    push: bool = True,
+) -> tuple[str, str, pathlib.Path]:
+    """Create orphan bench/evidence with one blob; optionally push to origin."""
+    import hashlib
+    import subprocess
+
+    rel = f"evidence/{run_id}/{run_id}.pgn.zst"
+    subprocess.check_call(
+        ["git", "-C", str(work), "checkout", "--orphan", "bench/evidence"]
+    )
+    # Clear index if needed.
+    files = subprocess.check_output(
+        ["git", "-C", str(work), "ls-files"], text=True
+    ).strip()
+    if files:
+        subprocess.check_call(["git", "-C", str(work), "rm", "-rf", "-q", "."])
+    dest = work / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(payload)
+    subprocess.check_call(["git", "-C", str(work), "add", "--", rel])
+    subprocess.check_call(
+        ["git", "-C", str(work), "commit", "-m", f"evidence: {run_id}"]
+    )
+    commit = subprocess.check_output(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], text=True
+    ).strip()
+    blob_sha = hashlib.sha256(payload).hexdigest()
+    if push:
+        subprocess.check_call(
+            [
+                "git",
+                "-C",
+                str(work),
+                "push",
+                "origin",
+                f"{commit}:refs/heads/bench/evidence",
+            ]
+        )
+    return commit, blob_sha, dest
+
+
 def test_dual_write_store_and_pending(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
     """Dual-write (a): store export + PENDING evidence staging (tmp only)."""
     import harness.match as match_mod
-    from harness.match import (
-        EVIDENCE_STATUS_PENDING,
-        compress_cull,
-        finalize_evidence,
-    )
+    from harness.match import EVIDENCE_STATUS_PENDING, compress_cull
 
     mount = tmp_path / "ev_mount"
     mount.mkdir()
     store = mount / "nabla" / "pgn"
     monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", mount)
     monkeypatch.setattr(match_mod, "DEFAULT_PGN_EXPORT_DIR", store)
-    # conftest already redirects ART_DIR into tmp_path/artifacts.
     assert match_mod.ART_DIR.is_dir()
 
     pgn = tmp_path / "dual.pgn"
@@ -4478,67 +4575,364 @@ def test_dual_write_store_and_pending(
     assert staging.read_bytes() == pathlib.Path(meta["pgn_export"]).read_bytes()
 
 
-def test_dual_write_finalize_mismatch_invalid() -> None:
-    """Store/branch sha mismatch → FAILED + INVALID."""
-    from harness.match import EVIDENCE_STATUS_FAILED, finalize_evidence
+def test_f1_finalize_promotes_usable_json(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """F1: finalized usable run writes <stem>.json and removes .INVALID.json."""
+    import hashlib
+    import run_harness as rh
 
-    result = {
-        "usable": False,
-        "pgn": {
-            "evidence_status": "PENDING",
-            "evidence_store_sha256": "aa" * 32,
-            "pgn_export_sha256": "aa" * 32,
-        },
-    }
-    out = finalize_evidence(
-        result, branch_sha256="bb" * 32, branch_commit_sha="c" * 40
+    work, _bare = _init_tmp_evidence_repos(tmp_path)
+    payload = b"f1-usable-payload\n"
+    store = tmp_path / "fake_store" / "nabla" / "pgn"
+    store.mkdir(parents=True)
+    run_id = "f1_ok"
+    export = store / f"{run_id}.pgn.zst"
+    export.write_bytes(payload)
+    store_sha = hashlib.sha256(payload).hexdigest()
+    commit, _blob, _ = _commit_evidence_blob(
+        work, run_id=run_id, payload=payload, push=True
     )
-    assert out["invalid"] is True
-    assert out["invalid_reason"] == "evidence_finalize_sha_mismatch"
-    assert out["pgn"]["evidence_status"] == EVIDENCE_STATUS_FAILED
-
-
-def test_dual_write_finalize_missing_branch_sha_invalid() -> None:
-    """Missing branch sha → INVALID."""
-    from harness.match import EVIDENCE_STATUS_FAILED, finalize_evidence
-
-    result = {
-        "pgn": {
-            "evidence_status": "PENDING",
-            "evidence_store_sha256": "aa" * 32,
-        },
-    }
-    out = finalize_evidence(result, branch_sha256="", branch_commit_sha="c" * 40)
-    assert out["invalid"] is True
-    assert out["invalid_reason"] == "evidence_finalize_missing_branch_sha"
-    assert out["pgn"]["evidence_status"] == EVIDENCE_STATUS_FAILED
-
-
-def test_dual_write_finalize_succeeds() -> None:
-    """Matching store/branch shas → FINALIZED."""
-    from harness.match import EVIDENCE_STATUS_FINALIZED, finalize_evidence
-
-    store_sha = "ab" * 32
-    result = {
+    runs = tmp_path / "result_out"
+    runs.mkdir()
+    invalid = runs / "f1_ok.INVALID.json"
+    body = {
+        "registered": True,
         "usable": False,
         "invalid": True,
         "invalid_reason": "evidence_pending_finalize",
         "structural": {"passed": False, "failures": ["evidence_pending_finalize"]},
+        "post": {"ok": True},
         "pgn": {
             "evidence_status": "PENDING",
             "evidence_store_sha256": store_sha,
             "pgn_export_sha256": store_sha,
+            "pgn_export": str(export),
         },
     }
-    out = finalize_evidence(
-        result, branch_sha256=store_sha, branch_commit_sha="d" * 40
+    invalid.write_text(json.dumps(body), encoding="utf-8")
+    ns = type(
+        "NS",
+        (),
+        {
+            "result_json": invalid,
+            "repo": work,
+            "run_id": run_id,
+            "branch_commit_sha": commit,
+            "remote": "origin",
+        },
+    )()
+    rh.cmd_finalize_evidence(ns)
+    usable = runs / "f1_ok.json"
+    assert usable.is_file()
+    assert not invalid.exists()
+    data = json.loads(usable.read_text(encoding="utf-8"))
+    assert data["usable"] is True
+    assert data["pgn"]["evidence_status"] == "FINALIZED"
+
+
+def test_f1_finalize_keeps_invalid_on_other_failure(
+    tmp_path: pathlib.Path,
+) -> None:
+    """F1: other structural failures remain INVALID with ok:false."""
+    import hashlib
+    import subprocess
+
+    import run_harness as rh
+
+    work, _bare = _init_tmp_evidence_repos(tmp_path)
+    payload = b"f1-still-invalid\n"
+    store = tmp_path / "fake_store" / "nabla" / "pgn"
+    store.mkdir(parents=True)
+    run_id = "f1_bad"
+    export = store / f"{run_id}.pgn.zst"
+    export.write_bytes(payload)
+    store_sha = hashlib.sha256(payload).hexdigest()
+    commit, _, _ = _commit_evidence_blob(
+        work, run_id=run_id, payload=payload, push=True
     )
-    assert out["pgn"]["evidence_status"] == EVIDENCE_STATUS_FINALIZED
-    assert out["pgn"]["evidence_branch_sha256"] == store_sha
-    assert out["pgn"]["evidence_branch_commit_sha"] == "d" * 40
-    assert out.get("invalid") is False
-    assert out["structural"]["passed"] is True
-    assert "evidence_pending_finalize" not in out["structural"]["failures"]
+    runs = tmp_path / "result_out"
+    runs.mkdir()
+    invalid = runs / "f1_bad.INVALID.json"
+    body = {
+        "registered": True,
+        "usable": False,
+        "invalid": True,
+        "invalid_reason": "evidence_pending_finalize",
+        "structural": {
+            "passed": False,
+            "failures": ["evidence_pending_finalize", "budget_exhausted"],
+        },
+        "post": {"ok": True},
+        "pgn": {
+            "evidence_status": "PENDING",
+            "evidence_store_sha256": store_sha,
+            "pgn_export_sha256": store_sha,
+            "pgn_export": str(export),
+        },
+    }
+    invalid.write_text(json.dumps(body), encoding="utf-8")
+    try:
+        rh.cmd_finalize_evidence(
+            type(
+                "NS",
+                (),
+                {
+                    "result_json": invalid,
+                    "repo": work,
+                    "run_id": run_id,
+                    "branch_commit_sha": commit,
+                    "remote": "origin",
+                },
+            )()
+        )
+        raise AssertionError("expected nonzero exit")
+    except SystemExit as exc:
+        assert exc.code == 1
+    assert invalid.is_file()
+    assert not (runs / "f1_bad.json").exists()
+    data = json.loads(invalid.read_text(encoding="utf-8"))
+    assert data["usable"] is False
+    assert data["invalid"] is True
+    assert "budget_exhausted" in data["structural"]["failures"]
+
+
+def test_f2_finalize_rejects_bad_commits_and_accepts_good(
+    tmp_path: pathlib.Path,
+) -> None:
+    """F2: nonexistent / wrong-branch / blob mismatch / wrong path / good case."""
+    import hashlib
+
+    from harness.match import EVIDENCE_STATUS_FAILED, EVIDENCE_STATUS_FINALIZED, finalize_evidence
+
+    work, _bare = _init_tmp_evidence_repos(tmp_path)
+    payload = b"f2-good\n"
+    other = b"f2-other\n"
+    store = tmp_path / "fake_store" / "nabla" / "pgn"
+    store.mkdir(parents=True)
+    run_id = "f2_run"
+    export = store / f"{run_id}.pgn.zst"
+    export.write_bytes(payload)
+    store_sha = hashlib.sha256(payload).hexdigest()
+    commit, _, _ = _commit_evidence_blob(
+        work, run_id=run_id, payload=payload, push=True
+    )
+    base = {
+        "registered": True,
+        "structural": {"passed": False, "failures": ["evidence_pending_finalize"]},
+        "post": {"ok": True},
+        "pgn": {
+            "evidence_status": "PENDING",
+            "evidence_store_sha256": store_sha,
+            "pgn_export_sha256": store_sha,
+            "pgn_export": str(export),
+        },
+    }
+    # Nonexistent commit.
+    bad = finalize_evidence(
+        dict(base, pgn=dict(base["pgn"])),
+        repo=work,
+        run_id=run_id,
+        branch_commit_sha="deadbeef" * 5,
+    )
+    assert bad["pgn"]["evidence_status"] == EVIDENCE_STATUS_FAILED
+    assert "commit_not_found" in str(bad.get("invalid_reason"))
+
+    # Commit not on bench/evidence (main tip).
+    main_sha = (
+        __import__("subprocess")
+        .check_output(["git", "-C", str(work), "rev-parse", "main"], text=True)
+        .strip()
+    )
+    bad2 = finalize_evidence(
+        dict(base, pgn=dict(base["pgn"])),
+        repo=work,
+        run_id=run_id,
+        branch_commit_sha=main_sha,
+    )
+    assert bad2["pgn"]["evidence_status"] == EVIDENCE_STATUS_FAILED
+    assert "not_on_local_branch" in str(bad2.get("invalid_reason"))
+
+    # Blob mismatch (store file altered).
+    export.write_bytes(other)
+    bad3 = finalize_evidence(
+        dict(base, pgn=dict(base["pgn"])),
+        repo=work,
+        run_id=run_id,
+        branch_commit_sha=commit,
+    )
+    assert bad3["invalid_reason"] == "evidence_finalize_sha_mismatch"
+    export.write_bytes(payload)
+
+    # Wrong path / run_id (blob missing at evidence/<id>/...).
+    bad4 = finalize_evidence(
+        dict(base, pgn=dict(base["pgn"])),
+        repo=work,
+        run_id="wrong_id",
+        branch_commit_sha=commit,
+    )
+    assert "blob_path_missing" in str(bad4.get("invalid_reason"))
+
+    # Unpushed commit: create a second local-only evidence commit.
+    payload2 = b"f2-unpushed\n"
+    export2 = store / "f2_unpushed.pgn.zst"
+    export2.write_bytes(payload2)
+    sha2 = hashlib.sha256(payload2).hexdigest()
+    # Amend a new commit on local branch without pushing.
+    rel = "evidence/f2_unpushed/f2_unpushed.pgn.zst"
+    dest = work / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(payload2)
+    import subprocess
+
+    subprocess.check_call(["git", "-C", str(work), "add", "--", rel])
+    subprocess.check_call(
+        ["git", "-C", str(work), "commit", "-m", "evidence: f2_unpushed"]
+    )
+    unpushed = subprocess.check_output(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], text=True
+    ).strip()
+    bad5 = finalize_evidence(
+        {
+            "registered": True,
+            "structural": {"passed": False, "failures": ["evidence_pending_finalize"]},
+            "post": {"ok": True},
+            "pgn": {
+                "evidence_status": "PENDING",
+                "evidence_store_sha256": sha2,
+                "pgn_export": str(export2),
+            },
+        },
+        repo=work,
+        run_id="f2_unpushed",
+        branch_commit_sha=unpushed,
+    )
+    assert "not_on_remote_branch" in str(bad5.get("invalid_reason"))
+
+    # Good case (original pushed commit).
+    good = finalize_evidence(
+        dict(base, pgn=dict(base["pgn"])),
+        repo=work,
+        run_id=run_id,
+        branch_commit_sha=commit,
+    )
+    assert good["pgn"]["evidence_status"] == EVIDENCE_STATUS_FINALIZED
+    assert good["usable"] is True
+
+
+def test_commit_evidence_script_run_id_escape_and_push(
+    tmp_path: pathlib.Path,
+) -> None:
+    """F4/F5: path-escape refused; push to hard-coded ref; idempotent; diverge fails."""
+    import json
+    import subprocess
+
+    script = ROOT / "tools/benchmark/scripts/commit_evidence_to_branch.sh"
+    work, bare = _init_tmp_evidence_repos(tmp_path)
+    zst = tmp_path / "a.pgn.zst"
+    zst.write_bytes(b"script-payload\n")
+
+    # Path escape / bad run_id.
+    bad = subprocess.run(
+        ["bash", str(script), "../evil", str(zst)],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    bad_j = json.loads(bad.stdout.strip().splitlines()[-1])
+    assert bad_j["ok"] is False
+    assert "invalid run_id" in bad_j["error"]
+
+    dot = subprocess.run(
+        ["bash", str(script), "..", str(zst)],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dot.returncode != 0
+    assert json.loads(dot.stdout.strip().splitlines()[-1])["ok"] is False
+
+    # Good push to bare origin (not the real github origin).
+    ok = subprocess.run(
+        ["bash", str(script), "scr_ok", str(zst)],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    ok_j = json.loads(ok.stdout.strip().splitlines()[-1])
+    assert ok_j["ok"] is True
+    assert ok_j["branch_commit_sha"]
+    # Confirm only evidence ref updated on bare.
+    refs = subprocess.check_output(
+        ["git", "--git-dir", str(bare), "show-ref"], text=True
+    )
+    assert "refs/heads/bench/evidence" in refs
+
+    # Idempotent identical re-run.
+    ok2 = subprocess.run(
+        ["bash", str(script), "scr_ok", str(zst)],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok2.returncode == 0, ok2.stdout + ok2.stderr
+    assert json.loads(ok2.stdout.strip().splitlines()[-1])["ok"] is True
+
+    # Different content for same run_id → refuse.
+    zst2 = tmp_path / "b.pgn.zst"
+    zst2.write_bytes(b"different\n")
+    clash = subprocess.run(
+        ["bash", str(script), "scr_ok", str(zst2)],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clash.returncode != 0
+    assert "different content" in json.loads(
+        clash.stdout.strip().splitlines()[-1]
+    )["error"]
+
+
+def test_m3_env_bypass_ignored_in_process(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """M3: NABLA_PGN_STORE_ROOT_TEST is ignored; missing mount preflight message."""
+    import harness.match as match_mod
+    from harness.match import ensure_pgn_export_ready
+
+    missing = tmp_path / "missing_mount_for_m3"
+    monkeypatch.setattr(match_mod, "_STORE_ROOT_OVERRIDE", None)
+    monkeypatch.setattr(
+        match_mod, "DEFAULT_PGN_EXPORT_DIR", missing / "nabla" / "pgn"
+    )
+    # Env bypass must not resurrect a store root in production code.
+    monkeypatch.setenv("NABLA_PGN_STORE_ROOT_TEST", str(tmp_path / "env_bypass_mount"))
+    (tmp_path / "env_bypass_mount").mkdir()
+    try:
+        ensure_pgn_export_ready(registered=True)
+        raise AssertionError("expected missing mount refuse")
+    except RuntimeError as exc:
+        assert "registered store mount missing" in str(exc).lower(), str(exc)
+
+
+def test_m3_no_production_read_of_store_env_var() -> None:
+    """M3: production sources must not read NABLA_PGN_STORE_ROOT_TEST."""
+    import re
+
+    root = ROOT / "tools" / "benchmark"
+    banned = re.compile(r"NABLA_PGN_STORE_ROOT_TEST")
+    offenders: list[str] = []
+    for path in root.rglob("*.py"):
+        rel = str(path.relative_to(root))
+        if rel.startswith("tests/") or "/tests/" in rel:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if banned.search(text):
+            offenders.append(rel)
+    assert offenders == [], f"production reads store env var: {offenders}"
 
 
 def test_session_real_store_touch_count_zero() -> None:
@@ -4548,25 +4942,33 @@ def test_session_real_store_touch_count_zero() -> None:
     assert len(cf._SESSION_VIOLATIONS) == 0
 
 
-def test_mb_audit_hook_catches_real_store_touch(tmp_path: pathlib.Path) -> None:
-    """M-b: pytest-in-subprocess probe that stats/opens/lists the real store fails."""
+def test_mb_audit_hook_catches_guarded_fake_touch(tmp_path: pathlib.Path) -> None:
+    """M-b: subprocess probe against a retargeted fake guard prefix fails."""
     import subprocess
 
+    fake_root = tmp_path / "fake_audit_guard"
+    fake_root.mkdir()
+    guard = str(fake_root.resolve())
     tests_dir = ROOT / "tools" / "benchmark" / "tests"
     probe = tests_dir / "_tmp_audit_probe.py"
     probe.write_text(
-        '''
+        f'''
 import os
 
-REAL = "/cursor/stores/store-ea8ab544-e41a-45a9-b269-002a0b3632b2"
+FAKE = {guard!r}
 
-def test_probe_stat_open_listdir_real_store():
-    os.stat(REAL)
-    os.listdir(REAL)
-    open(os.path.join(REAL, "probe.txt"), "w").close()
+def test_probe_stat_open_listdir_fake_guard():
+    os.stat(FAKE)
+    os.listdir(FAKE)
+    open(os.path.join(FAKE, "probe.txt"), "w").close()
 ''',
         encoding="utf-8",
     )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "tools" / "benchmark"),
+        "NABLA_TEST_GUARD_PREFIX": guard,
+    }
     try:
         proc = subprocess.run(
             [
@@ -4583,7 +4985,7 @@ def test_probe_stat_open_listdir_real_store():
             capture_output=True,
             text=True,
             check=False,
-            env={**os.environ, "PYTHONPATH": str(ROOT / "tools" / "benchmark")},
+            env=env,
         )
     finally:
         probe.unlink(missing_ok=True)
