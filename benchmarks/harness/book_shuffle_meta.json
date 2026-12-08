@@ -1,0 +1,30 @@
+{
+  "source": "/agent/repos/Nabla/tools/bench-bin/8moves_v3.pgn",
+  "dest": "/agent/repos/Nabla/tools/bench-bin/8moves_v3.pgn.shuf",
+  "seed": 20261208,
+  "n_openings": 34700,
+  "book_sha256": "0a6876c64275bb3127ca5880e357c9cdaca32bfccb8b22ce2c688d0117ac2115",
+  "order_sha256": "2b4e4d543c32dbda7c4e902465b860f241e1599a52dcc998efdca56c0a342d22",
+  "order_head": [
+    22334,
+    17379,
+    2535,
+    3081,
+    8855,
+    28042,
+    15224,
+    31787,
+    23644,
+    6935,
+    15182,
+    20866,
+    8553,
+    2981,
+    13111,
+    31261,
+    30832,
+    8603,
+    14186,
+    9240
+  ]
+}

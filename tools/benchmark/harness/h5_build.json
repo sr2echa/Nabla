@@ -1,0 +1,6 @@
+{
+  "commit": "PLACEHOLDER",
+  "param_hash": "PLACEHOLDER",
+  "tuned_uci_path": "PLACEHOLDER",
+  "notes": "Fill commit + param_hash from the Engineer-handed tuned build and commit this file BEFORE any H5 games. Harness refuses H5 while placeholders remain."
+}

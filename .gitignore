@@ -12,6 +12,10 @@
 /benchmarks/harness/**/*.pgn
 /benchmarks/harness/**/*.pgn.zst
 /benchmarks/harness/**/*.log
+/benchmarks/harness/**/*.log.zst
 /benchmarks/harness/**/*.stdout.txt
+/benchmarks/harness/**/*.moves.jsonl
+/benchmarks/harness/**/*.moves.jsonl.zst
+/benchmarks/harness/**/*.llr.jsonl
 __pycache__/
 *.pyc

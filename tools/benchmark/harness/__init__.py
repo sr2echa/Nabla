@@ -1,13 +1,11 @@
-"""Nabla benchmark judging harness (GSPRT, envelope gate, anchors)."""
+"""Nabla benchmark judging harness (GSPRT + structural gate)."""
 
-from .gsprt import GSPRT, GSPRTConfig, GSPRTDecision, llr_normalized, llr_logistic
-from .envelope import (
-    Envelope,
-    EnvelopeTolerances,
+from .gsprt import GSPRT, GSPRTConfig, GSPRTDecision, llr_logistic, llr_normalized
+from .structural import (
+    SELDEPTH_LIMIT,
     MoveRecord,
-    build_envelope,
-    check_envelope,
-    percentile,
+    StructuralGateResult,
+    check_structural,
 )
 
 __all__ = [
@@ -16,10 +14,8 @@ __all__ = [
     "GSPRTDecision",
     "llr_normalized",
     "llr_logistic",
-    "Envelope",
-    "EnvelopeTolerances",
+    "SELDEPTH_LIMIT",
     "MoveRecord",
-    "build_envelope",
-    "check_envelope",
-    "percentile",
+    "StructuralGateResult",
+    "check_structural",
 ]

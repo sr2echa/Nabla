@@ -1,8 +1,10 @@
-"""Harness configuration: GSPRT defaults, anchors/controls, paths, seeds."""
+"""Harness configuration: primary track, anchors, paths."""
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,47 +22,49 @@ LC0 = BIN_DIR / "lc0"
 ORDO = BIN_DIR / "ordo"
 
 BOOK_8MOVES = BIN_DIR / "8moves_v3.pgn"
+BOOK_8MOVES_SHUF = BIN_DIR / "8moves_v3.pgn.shuf"
 BOOK_NOOB = BIN_DIR / "noob_3moves.epd"
 
-# Default experiment seed (recorded in every run manifest).
 BASE_SEED = 20261208
-
-# Match protocol defaults.
+BOOK_SHUFFLE_SEED = 20261208
 THREADS = 1
 HASH_MB = 16
-CONCURRENCY = 1  # sequential for reproducible pair ordering / LLR logging
-TC_SHORT = "2+0.02"
-MAX_GAMES = 4000
+CONCURRENCY = 2
 
-# GSPRT defaults (user request).
-GSPRT_DEFAULTS = {
-    "elo0": 0.0,
-    "elo1": 5.0,
-    "alpha": 0.05,
-    "beta": 0.05,
-    "elo_model": "normalized",
-}
+# N-B primary track: clock + huge nodes so soft clock→node budget never binds.
+PRIMARY_TC = "10+0.1"
+PRIMARY_NODES = 1_000_000_000
+PRIMARY_TRACK = "primary_tc_nodes"
 
-# Fixed-node twin ladder for Nabla self-tests (generous enough for Level 2).
-NABLA_FIXED_NODES = {
-    0: 64,
-    1: 512,
-    2: 4096,
-}
+# Smallest Param_* UCI step: integers are ×1000 (04 / uci).
+AVA_PRIME_PARAM = "chi"
+AVA_PRIME_BASE_MILLI = 350  # default chi=0.35
+AVA_PRIME_PERTURB_MILLI = 351  # +0.001
 
-# ---------------------------------------------------------------------------
-# Anchors / controls (config entries; not UCI_Elo wall-clock anchors)
-# ---------------------------------------------------------------------------
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fastchess_version() -> str:
+    try:
+        p = subprocess.run(
+            [str(FASTCHESS), "--version"], capture_output=True, text=True, check=False
+        )
+        return (p.stdout or p.stderr).strip().splitlines()[0][:160]
+    except OSError:
+        return "unknown"
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    """Declarative engine entry for the harness."""
-
     name: str
-    kind: str  # nabla | stockfish | maia | pesto | material | random
+    kind: str
     options: dict[str, Any] = field(default_factory=dict)
-    # Time control overrides; None → use experiment TC / nodes.
     tc: str | None = None
     nodes: int | None = None
     depth: int | None = None
@@ -92,13 +96,10 @@ def stockfish_nodes_ladder() -> list[EngineConfig]:
 
 
 def pesto_depth_ladder() -> list[EngineConfig]:
-    return [
-        EngineConfig(name=f"AB-PeSTO-{d}", kind="pesto", depth=d) for d in (0, 1, 2)
-    ]
+    return [EngineConfig(name=f"AB-PeSTO-{d}", kind="pesto", depth=d) for d in (0, 1, 2)]
 
 
 def maia_controls() -> list[EngineConfig]:
-    """Maia 1-node controls; net SHA256 must match hashes.lock.json."""
     return [
         EngineConfig(
             name=f"Maia-{elo}",
@@ -111,19 +112,21 @@ def maia_controls() -> list[EngineConfig]:
     ]
 
 
-def nabla_levels(telemetry: bool = True) -> list[EngineConfig]:
-    return [
-        EngineConfig(
-            name=f"Nabla-L{lvl}",
-            kind="nabla",
-            options={
-                "Level": lvl,
-                "Temperature": 0,
-                "Telemetry": "true" if telemetry else "false",
-            },
-        )
-        for lvl in (0, 1, 2)
-    ]
+def nabla_engine(
+    name: str,
+    level: int,
+    *,
+    telemetry: bool = True,
+    extra_options: dict[str, Any] | None = None,
+) -> EngineConfig:
+    opts: dict[str, Any] = {
+        "Level": level,
+        "Temperature": 0,
+        "Telemetry": "true" if telemetry else "false",
+    }
+    if extra_options:
+        opts.update(extra_options)
+    return EngineConfig(name=name, kind="nabla", options=opts)
 
 
 def all_anchor_controls() -> dict[str, list[EngineConfig]]:
@@ -132,21 +135,17 @@ def all_anchor_controls() -> dict[str, list[EngineConfig]]:
         "sf_nodes": stockfish_nodes_ladder(),
         "pesto_depth": pesto_depth_ladder(),
         "maia_1node": maia_controls(),
-        "nabla_levels": nabla_levels(),
     }
 
 
 def engine_fastchess_args(
     cfg: EngineConfig,
     *,
+    track: str = PRIMARY_TRACK,
     tc: str | None = None,
     nodes: int | None = None,
 ) -> list[str]:
-    """Translate an EngineConfig into fastchess ``-engine`` argv fragments."""
-    use_tc = cfg.tc if cfg.tc is not None else tc
-    use_nodes = cfg.nodes if cfg.nodes is not None else nodes
     parts: list[str] = ["-engine"]
-
     if cfg.kind == "nabla":
         parts += [f"cmd={NABLA}", f"name={cfg.name}"]
     elif cfg.kind == "stockfish":
@@ -156,35 +155,33 @@ def engine_fastchess_args(
         parts += [f"cmd={LC0}", f"name={cfg.name}", f"option.WeightsFile={weights}"]
     elif cfg.kind == "pesto":
         d = cfg.depth if cfg.depth is not None else 2
-        parts += [
-            f"cmd={BASELINES}",
-            f"args=--mode pesto --depth {d}",
-            f"name={cfg.name}",
-        ]
-    elif cfg.kind == "material":
-        parts += [f"cmd={BASELINES}", "args=--mode material", f"name={cfg.name}"]
-    elif cfg.kind == "random":
-        parts += [f"cmd={BASELINES}", "args=--mode random", f"name={cfg.name}"]
+        parts += [f"cmd={BASELINES}", f"args=--mode pesto --depth {d}", f"name={cfg.name}"]
     else:
-        raise ValueError(f"unknown engine kind: {cfg.kind}")
+        raise ValueError(cfg.kind)
 
     for k, v in cfg.options.items():
         parts.append(f"option.{k}={v}")
 
-    if cfg.kind == "stockfish" and "Threads" not in cfg.options:
-        parts.append(f"option.Threads={THREADS}")
-    if cfg.kind == "stockfish" and "Hash" not in cfg.options:
-        parts.append(f"option.Hash={HASH_MB}")
+    if cfg.kind == "stockfish":
+        if "Threads" not in cfg.options:
+            parts.append(f"option.Threads={THREADS}")
+        if "Hash" not in cfg.options:
+            parts.append(f"option.Hash={HASH_MB}")
 
-    # Limit: depth / nodes take precedence over clock when set on the config
-    # or the experiment. fastchess accepts per-engine nodes=/depth=/tc=.
     if cfg.depth is not None and cfg.kind == "stockfish":
         parts.append(f"depth={cfg.depth}")
+        return parts
+
+    # N-B: primary Nabla (and peers in primary matches) get BOTH tc and nodes.
+    use_tc = cfg.tc or tc or PRIMARY_TC
+    use_nodes = cfg.nodes if cfg.nodes is not None else nodes
+    if track == PRIMARY_TRACK and cfg.kind == "nabla":
+        parts.append(f"tc={use_tc}")
+        parts.append(f"nodes={PRIMARY_NODES if use_nodes is None else use_nodes}")
     elif use_nodes is not None:
         parts.append(f"nodes={use_nodes}")
-    elif use_tc is not None:
-        parts.append(f"tc={use_tc}")
+        if use_tc:
+            parts.append(f"tc={use_tc}")
     else:
-        parts.append(f"tc={TC_SHORT}")
-
+        parts.append(f"tc={use_tc}")
     return parts

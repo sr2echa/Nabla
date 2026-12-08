@@ -47,4 +47,4 @@ once the field API of M2 is stable.
 2. Texel / SPSA tuning (`M4`) and anchored gauntlet validation.
 3. Full protocol run and calibration (`M5`, `M7`), using the judging harness in
    [`tools/benchmark/HARNESS.md`](../tools/benchmark/HARNESS.md) (pentanomial
-   GSPRT, search-envelope gate, Linux provisioning).
+   GSPRT, structural gate, H5 registration, Linux provisioning).

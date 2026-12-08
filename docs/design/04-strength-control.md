@@ -142,7 +142,7 @@ centipawns.
 | `Contempt` | spin | −100–100 | 15 | $\delta_\text{draw}$ in centipawns (03 §3). |
 | `MultiPV` | spin | 1–256 | 1 | Number of candidates reported. |
 | `Move Overhead` | spin | 0–5000 ms | 20 | Time reserved for process and protocol overhead when computing the node budget (03 §7). |
-| `Telemetry` | check | — | false | When true, emit a read-only `info string nabla_telemetry …` after each decision (level, parameter hash, evaluations, nodes, seldepth) for the search-envelope gate. Does not change move choice. |
+| `Telemetry` | check | — | false | When true, emit a read-only `info string nabla_telemetry …` after each decision (level, parameter hash, evaluations, nodes, seldepth, `budget_exhausted`) for the structural search gate. Does not change move choice. |
 
 In v0.1 no calibration table exists yet, so neither strength-limiting option is
 advertised; `setoption` for either replies with an `info string` saying so.

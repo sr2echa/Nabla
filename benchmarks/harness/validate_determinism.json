@@ -1,0 +1,131 @@
+[
+  {
+    "level": 0,
+    "ok": true,
+    "gsprt": {
+      "games": 60,
+      "pairs": 30,
+      "wins": 26,
+      "losses": 26,
+      "draws": 8,
+      "ptnml": [
+        0,
+        0,
+        30,
+        0,
+        0
+      ],
+      "score": 0.5,
+      "elo": -0.0,
+      "elo_ci95": [
+        -0.0,
+        0.0
+      ],
+      "llr": null,
+      "llr_undefined": "secular equation requires support straddling zero",
+      "lower_bound": -2.944439,
+      "upper_bound": 2.944439,
+      "decision": "continue",
+      "elo0": -1000,
+      "elo1": 1000,
+      "alpha": 0.05,
+      "beta": 0.05,
+      "elo_model": "normalized",
+      "max_games": 60,
+      "label": "exploratory_determinism",
+      "llr_bounds": [
+        -2.9444389791664403,
+        2.9444389791664403
+      ],
+      "confirmatory": false,
+      "stopped_reason": "sprt_continue"
+    },
+    "structural": true
+  },
+  {
+    "level": 1,
+    "ok": true,
+    "gsprt": {
+      "games": 60,
+      "pairs": 30,
+      "wins": 25,
+      "losses": 25,
+      "draws": 10,
+      "ptnml": [
+        0,
+        0,
+        30,
+        0,
+        0
+      ],
+      "score": 0.5,
+      "elo": -0.0,
+      "elo_ci95": [
+        -0.0,
+        0.0
+      ],
+      "llr": null,
+      "llr_undefined": "secular equation requires support straddling zero",
+      "lower_bound": -2.944439,
+      "upper_bound": 2.944439,
+      "decision": "continue",
+      "elo0": -1000,
+      "elo1": 1000,
+      "alpha": 0.05,
+      "beta": 0.05,
+      "elo_model": "normalized",
+      "max_games": 60,
+      "label": "exploratory_determinism",
+      "llr_bounds": [
+        -2.9444389791664403,
+        2.9444389791664403
+      ],
+      "confirmatory": false,
+      "stopped_reason": "sprt_continue"
+    },
+    "structural": true
+  },
+  {
+    "level": 2,
+    "ok": true,
+    "gsprt": {
+      "games": 60,
+      "pairs": 30,
+      "wins": 28,
+      "losses": 28,
+      "draws": 4,
+      "ptnml": [
+        0,
+        0,
+        30,
+        0,
+        0
+      ],
+      "score": 0.5,
+      "elo": -0.0,
+      "elo_ci95": [
+        -0.0,
+        0.0
+      ],
+      "llr": null,
+      "llr_undefined": "secular equation requires support straddling zero",
+      "lower_bound": -2.944439,
+      "upper_bound": 2.944439,
+      "decision": "continue",
+      "elo0": -1000,
+      "elo1": 1000,
+      "alpha": 0.05,
+      "beta": 0.05,
+      "elo_model": "normalized",
+      "max_games": 60,
+      "label": "exploratory_determinism",
+      "llr_bounds": [
+        -2.9444389791664403,
+        2.9444389791664403
+      ],
+      "confirmatory": false,
+      "stopped_reason": "sprt_continue"
+    },
+    "structural": true
+  }
+]

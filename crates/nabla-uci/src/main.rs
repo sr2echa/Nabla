@@ -273,15 +273,16 @@ impl Engine {
         let ms = start.elapsed().as_millis() as u64;
         report(&decision, cfg.level, self.multipv, ms, cfg.temperature);
         if self.telemetry {
-            // Read-only harness telemetry (nodes/evals/ply/level/param_hash).
-            // Emitted after the decision; does not feed back into selection.
+            // Read-only harness telemetry. Emitted after the decision; does not
+            // feed back into selection (bit-identical bestmove on/off).
             println!(
-                "info string nabla_telemetry level={} param_hash={} evaluations={} nodes={} seldepth={}",
+                "info string nabla_telemetry level={} param_hash={} evaluations={} nodes={} seldepth={} budget_exhausted={}",
                 cfg.level.index(),
                 self.params.hash_hex(),
                 decision.evaluations,
                 decision.nodes,
                 decision.seldepth.max(1),
+                if decision.budget_exhausted { 1 } else { 0 },
             );
         }
         if decision.budget_exhausted {

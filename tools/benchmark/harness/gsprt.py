@@ -92,12 +92,21 @@ class GSPRT:
             self.decision = GSPRTDecision.CONTINUE
             return self.decision
 
-        if self.config.elo_model == "normalized":
-            self.llr = llr_normalized(self.config.elo0, self.config.elo1, self.ptnml)
-        elif self.config.elo_model == "logistic":
-            self.llr = llr_logistic(self.config.elo0, self.config.elo1, self.ptnml)
-        else:
-            raise ValueError(f"unknown elo_model: {self.config.elo_model}")
+        try:
+            if self.config.elo_model == "normalized":
+                self.llr = llr_normalized(self.config.elo0, self.config.elo1, self.ptnml)
+            elif self.config.elo_model == "logistic":
+                self.llr = llr_logistic(self.config.elo0, self.config.elo1, self.ptnml)
+            else:
+                raise ValueError(f"unknown elo_model: {self.config.elo_model}")
+        except (ValueError, ZeroDivisionError) as exc:
+            # Identical engines at τ=0 → only 0.5-point pairs; σ_pg=0 and the
+            # normalized/logistic LLR is undefined (N-E). Surface as NaN.
+            self.llr = float("nan")
+            self.decision = GSPRTDecision.CONTINUE
+            self._llr_error = str(exc)
+            return self.decision
+        self._llr_error = None
 
         if games >= self.config.max_games:
             # Cap: decide by which bound is closer if still continuing.
@@ -137,7 +146,8 @@ class GSPRT:
             "elo_ci95": None
             if elo_lo is None
             else [round(elo_lo, 2), round(elo_hi, 2)],
-            "llr": round(self.llr, 6),
+            "llr": None if self.llr != self.llr else round(self.llr, 6),  # NaN → null
+            "llr_undefined": getattr(self, "_llr_error", None),
             "lower_bound": round(self.config.lower_bound, 6),
             "upper_bound": round(self.config.upper_bound, 6),
             "decision": self.decision.value,

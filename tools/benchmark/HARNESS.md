@@ -1,79 +1,71 @@
 # Nabla benchmark judging harness (v1)
 
-Pentanomial GSPRT match runner, search-envelope gate, Linux provisioning, and
-anchor/control configs. Does **not** replace `run_suite.py`; it is the
-judging layer for A/B tests (protocol SPRT) and reproducibility.
+Pentanomial GSPRT match runner, **structural** search gate (not ±% envelopes),
+Linux provisioning, book shuffle, and H5 pre-registration. Does **not** replace
+`run_suite.py`; it is the judging layer for A/B tests. Binding Evaluator fixes:
+N-A…N-F in [`docs/research/harness-registration.md`](../../docs/research/harness-registration.md).
 
 ## One command per experiment
 
 | Experiment | Command |
 | --- | --- |
 | Provision pinned tools | `python3 tools/benchmark/provision_linux.py` |
-| GSPRT unit tests | `python3 tools/benchmark/run_harness.py test-gsprt` |
+| GSPRT + structural unit tests | `python3 tools/benchmark/run_harness.py test-gsprt` |
 | Telemetry bit-identity | `python3 tools/benchmark/run_harness.py verify-telemetry` |
-| Show anchors/controls | `python3 tools/benchmark/run_harness.py show-config` |
-| Calibrate envelopes | `python3 tools/benchmark/run_harness.py calibrate-envelope --mode clock --games 40` |
-| A-vs-A (L0/L1/L2 × clock+nodes) | `python3 tools/benchmark/run_harness.py a-vs-a --levels 0,1,2 --modes clock,nodes` |
-| Ordo / SF-count notes | `python3 tools/benchmark/run_harness.py investigate` |
+| Show registration / H5 placeholders | `python3 tools/benchmark/run_harness.py show-registration` |
+| Seeded book shuffle (N-D) | `python3 tools/benchmark/run_harness.py shuffle-book` |
+| Determinism A-vs-A (N-E i) | `python3 tools/benchmark/run_harness.py validate-determinism --levels 0,1,2` |
+| A-vs-A′ Param_* SPRT (N-E ii) | `python3 tools/benchmark/run_harness.py validate-ava-prime --level 1` |
+| σ_pg at T=0 ≥500 pairs (N-E iii) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --level 1 --pairs 500` |
+| Confirmatory H5 (refuses if placeholder) | `python3 tools/benchmark/run_harness.py run-h5` |
 
-Seeds: `BASE_SEED = 20261208` (`harness/config.py`). Every run JSON records
-`seed`, `book`, `threads=1`, `hash_mb=16`, and `adjudication=none`.
+Seeds: `BASE_SEED = BOOK_SHUFFLE_SEED = 20261208`. Every run JSON records
+`seed`, `book`, `threads=1`, `hash_mb=16`, `adjudication=none`, `tc`, `nodes`.
 
-## GSPRT defaults
+## Primary track (N-B)
 
-| Parameter | Default |
+Both engines always get **`tc=10+0.1 nodes=1000000000`**. Soft clock→node
+conversion must not bind. Machine-readable per-move log
+(`*.moves.jsonl`) includes `budget_exhausted`; post-hoc replay of ≥1 000
+positions asserts zero exhaustion.
+
+## H5 confirmatory (N-A, N-C, N-D, N-F)
+
+| Parameter | Value |
 | --- | ---: |
-| `elo0` | 0 |
-| `elo1` | 5 |
-| `alpha` | 0.05 |
-| `beta` | 0.05 |
-| model | normalized (fishtest GSPRT / pentanomial) |
-| pairing | colour-reversed (`-repeat`) from `8moves_v3.pgn`, `order=random`, sampled ≤ book size |
-| cap | SPRT stop or 4 000 games |
-| TC (clock mode) | `2+0.02` |
-| Fixed-node twin | L0: 64 · L1: 512 · L2: 4096 nodes/move |
+| model | logistic |
+| elo0 / elo1 | 0 / 10 |
+| alpha / beta | 0.00625 / 0.05 |
+| Level / Temperature | 1 / 0 |
+| rounds / games | 20 000 / 40 000 |
+| order | sequential on seeded shuffle |
+| truncation fallback | 98.75% CI |
+| expected games band | ~8–40k |
+| decision | H5 only (exploratory cannot override) |
 
-LLR and bounds are logged per match under
-`benchmarks/harness/artifacts/<tag>/<tag>.llr.jsonl`.
+Fill and commit `tools/benchmark/harness/h5_build.json` before games.
 
-## Search-envelope gate
+## Structural gate (S2)
 
-Telemetry UCI option (`Telemetry=true`) emits after each decision:
+Telemetry (`Telemetry=true`):
 
 ```text
-info string nabla_telemetry level=… param_hash=… evaluations=… nodes=… seldepth=…
+info string nabla_telemetry level=… param_hash=… evaluations=… nodes=… seldepth=… budget_exhausted=0|1
 ```
 
-Read-only; verified bit-identical bestmoves with Telemetry on/off on the 16
-bench FENs.
+Fail on: binary SHA mismatch; non-`Param_*` option drift; wrong Level;
+`param_hash` outside the allowed set; seldepth > L0:2 / L1–L2:`Q_HARD_PLY`=32;
+any `budget_exhausted`; L2→L1 low-time fallback on the primary track.
 
-**Tolerances (strict):**
+## Anchors / controls
 
-| Metric | Tolerance | Rationale |
-| --- | --- | --- |
-| `max_ply` (seldepth) | **+0** absolute | Level mix-ups change ply immediately |
-| `mean_nodes` | **+1.5%** relative | Same-run A-vs-B opening mix is matched; measured \|mean_A−mean_B\|/mean on L0 nodes A-vs-A was ≪1%; 1.5% ≈ 2× a conservative bound. Cross-run baselines (short cal vs long SPRT) can shift ~5% from position-mix alone — prefer same-run A/B. |
-| `p95_nodes` | **+1.5%** relative | Same |
-| `Level` / `param_hash` | exact match | Wrong binary / wrong Level is a hard fail |
-
-Primary gate mode for A-vs-A: **same-run A-vs-B** (engine A moves → baseline, engine B → candidate). Absolute envelopes from calibration still written to `benchmarks/harness/baselines/envelope_L{level}_{mode}.json` for documentation.
-
-## Anchors / controls (config entries)
-
-Declared in `harness/config.py` / `show-config`:
-
-- Stockfish depth 1 / 2 / 3 (`Threads=1`, `Hash=16`)
-- Stockfish nodes 64 / 256 / 1024 / 4096
-- AB-PeSTO depth 0 / 1 / 2
-- Maia-1100/1500/1900 at 1 node (net SHA256 in `hashes.lock.json`)
-
-These replace wall-clock `UCI_Elo` anchors (invalid at short TC; see audit).
+Declared in `harness/config.py`: Stockfish depth 1–3 and nodes 64…4096;
+AB-PeSTO depth 0–2; Maia-1100/1500/1900 at 1 node (SHA256 in `hashes.lock.json`).
 
 ## Artifacts / PGN policy
 
-- Raw + `.pgn.zst` under `benchmarks/harness/artifacts/` (gitignored).
-- **Do not commit any file > 5 MB**; the harness deletes raw PGNs above that
-  threshold after compression and reports sizes in the run JSON.
+- Under `benchmarks/harness/artifacts/` (gitignored).
+- Do **not** commit any file > 5 MB; harness culls after zstd.
 - Lockfile: `tools/benchmark/hashes.lock.json`.
 
 ## Layout
@@ -86,11 +78,15 @@ tools/benchmark/
   hashes.lock.json
   harness/
     gsprt.py
-    envelope.py
+    structural.py
+    registration.py
+    h5_build.json
+    book.py
+    sigma_pg.py
     config.py
     match.py
   tests/
     test_gsprt.py
-benchmarks/harness/          # run outputs (partially gitignored)
+docs/research/harness-registration.md
 docs/research/harness-investigations.md
 ```

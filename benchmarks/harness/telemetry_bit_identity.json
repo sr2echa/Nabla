@@ -1,0 +1,68 @@
+[
+  {
+    "level": 0,
+    "bit_identical": true,
+    "moves": [
+      "e2e3",
+      "e2a6",
+      "b4c4",
+      "c4c5",
+      "e1f2",
+      "g5f6",
+      "d2d3",
+      "d4e6",
+      "c3d5",
+      "e1e5",
+      "g2d5",
+      "a1a8",
+      "e1d2",
+      "d1d5",
+      "a1a4",
+      "a1b2"
+    ]
+  },
+  {
+    "level": 1,
+    "bit_identical": true,
+    "moves": [
+      "e2e3",
+      "e2a6",
+      "b4c4",
+      "c4c5",
+      "d7c8q",
+      "h2h3",
+      "d2d3",
+      "f1b5",
+      "c3d5",
+      "e1e5",
+      "g2d5",
+      "a1a8",
+      "e1d2",
+      "d1d5",
+      "a1a4",
+      "a1b2"
+    ]
+  },
+  {
+    "level": 2,
+    "bit_identical": true,
+    "moves": [
+      "e2e3",
+      "e2a6",
+      "b4c4",
+      "c4c5",
+      "d7c8q",
+      "c3d5",
+      "b1c3",
+      "f1b5",
+      "c3d5",
+      "e1e5",
+      "g2d5",
+      "a1a8",
+      "e1d2",
+      "d1d5",
+      "a1d1",
+      "a1b2"
+    ]
+  }
+]

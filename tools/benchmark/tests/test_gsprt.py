@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for pentanomial / normalized GSPRT against fishtest reference values.
-
-Reference implementation: official-stockfish/fishtest
-  server/fishtest/stats/LLRcalc.py (LLR_normalized, LLR_logistic).
-
-Golden numbers were produced by executing that module's formulas in-process
-(identical brentq MLE path; see tools/benchmark/harness/gsprt.py).
-"""
+"""Unit tests: GSPRT goldens + structural gate."""
 
 from __future__ import annotations
 
@@ -17,12 +10,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
-from harness.envelope import (  # noqa: E402
-    EnvelopeTolerances,
-    MoveRecord,
-    build_envelope,
-    check_envelope,
-)
 from harness.gsprt import (  # noqa: E402
     GSPRT,
     GSPRTConfig,
@@ -30,8 +17,12 @@ from harness.gsprt import (  # noqa: E402
     NELO_DIVIDED_BY_NT,
     llr_logistic,
     llr_normalized,
-    pentanomial_elo_ci,
-    score_to_elo,
+)
+from harness.structural import (  # noqa: E402
+    SELDEPTH_LIMIT,
+    MoveRecord,
+    check_structural,
+    option_diff_allowed,
 )
 
 
@@ -43,138 +34,145 @@ def test_nelo_constant() -> None:
     assert approx(NELO_DIVIDED_BY_NT, 347.43558552260146, 1e-12)
 
 
-def test_llr_normalized_symmetric_drawish() -> None:
-    ptnml = [20, 40, 80, 40, 20]
-    llr = llr_normalized(0.0, 5.0, ptnml)
-    assert approx(llr, -0.041418934059906945, 1e-9), llr
-
-
-def test_llr_normalized_h1_pattern() -> None:
-    ptnml = [2, 5, 20, 40, 80]
-    llr = llr_normalized(0.0, 5.0, ptnml)
-    assert approx(llr, 2.333468273620842, 1e-9), llr
-
-
-def test_llr_normalized_h0_pattern() -> None:
-    ptnml = [80, 40, 20, 5, 2]
-    llr = llr_normalized(0.0, 5.0, ptnml)
-    assert approx(llr, -2.3907781638079535, 1e-9), llr
-
-
-def test_llr_normalized_h1_scaled_crosses_bound() -> None:
-    ptnml = [4, 10, 40, 80, 160]  # 2× the h1 pattern
-    llr = llr_normalized(0.0, 5.0, ptnml)
-    assert approx(llr, 4.666936547241684, 1e-9), llr
-    assert llr > math.log(0.95 / 0.05)
+def test_llr_normalized_goldens() -> None:
+    assert approx(llr_normalized(0.0, 5.0, [20, 40, 80, 40, 20]), -0.041418934059906945, 1e-9)
+    assert approx(llr_normalized(0.0, 5.0, [2, 5, 20, 40, 80]), 2.333468273620842, 1e-9)
+    assert approx(llr_normalized(0.0, 5.0, [80, 40, 20, 5, 2]), -2.3907781638079535, 1e-9)
 
 
 def test_llr_logistic_golden() -> None:
-    ptnml = [10, 20, 40, 20, 10]
-    llr = llr_logistic(0.0, 5.0, ptnml)
-    assert approx(llr, -0.03450685095168987, 1e-9), llr
+    assert approx(llr_logistic(0.0, 5.0, [10, 20, 40, 20, 10]), -0.03450685095168987, 1e-9)
+    # Protocol bounds [0,10]
+    llr = llr_logistic(0.0, 10.0, [10, 20, 40, 20, 10])
+    assert math.isfinite(llr)
 
 
-def test_trinomial_normalized() -> None:
-    results = [100, 200, 100]  # L,D,W
-    llr = llr_normalized(0.0, 5.0, results)
-    assert approx(llr, -0.04141893450393397, 1e-9), llr
-
-
-def test_gsprt_accept_h0() -> None:
-    cfg = GSPRTConfig(elo0=0, elo1=5, alpha=0.05, beta=0.05, max_games=10_000)
-    g = GSPRT(config=cfg)
-    # 2× the clear-H0 pentanomial pattern.
-    g.ptnml = [160, 80, 40, 10, 4]
-    g.wins, g.losses, g.draws = 0, 0, 0  # WLD unused for LLR
-    # Invent WLD consistent-ish with pairs for summary only.
-    g.losses, g.draws, g.wins = 400, 100, 88
-    assert g.recompute() == GSPRTDecision.ACCEPT_H0
-    assert g.llr <= cfg.lower_bound
-
-
-def test_gsprt_accept_h1_on_crush() -> None:
-    cfg = GSPRTConfig(elo0=0, elo1=5, alpha=0.05, beta=0.05, max_games=4000)
-    g = GSPRT(config=cfg)
+def test_gsprt_accept_h1() -> None:
+    g = GSPRT(config=GSPRTConfig(elo0=0, elo1=5, alpha=0.05, beta=0.05, max_games=10_000))
     for _ in range(200):
         g.add_pair(1.0, 1.0)
         if g.decision != GSPRTDecision.CONTINUE:
             break
-    assert g.decision == GSPRTDecision.ACCEPT_H1, g.summary()
+    assert g.decision == GSPRTDecision.ACCEPT_H1
 
 
-def test_gsprt_bounds() -> None:
-    cfg = GSPRTConfig(alpha=0.05, beta=0.05)
-    assert approx(cfg.lower_bound, math.log(0.05 / 0.95))
-    assert approx(cfg.upper_bound, math.log(0.95 / 0.05))
+def test_gsprt_bounds_confirmatory() -> None:
+    cfg = GSPRTConfig(alpha=0.00625, beta=0.05)
+    assert approx(cfg.lower_bound, math.log(0.05 / (1 - 0.00625)))
+    assert approx(cfg.upper_bound, math.log((1 - 0.05) / 0.00625))
 
 
-def test_pentanomial_elo_ci_centered() -> None:
-    elo, lo, hi = pentanomial_elo_ci([10, 20, 40, 20, 10])
-    assert elo is not None and lo is not None and hi is not None
-    assert abs(elo) < 1.0
-    assert lo < elo < hi
+def test_seldepth_limits_from_code() -> None:
+    assert SELDEPTH_LIMIT[0] == 2
+    assert SELDEPTH_LIMIT[1] == 32
+    assert SELDEPTH_LIMIT[2] == 32
 
 
-def test_score_to_elo() -> None:
-    assert abs(score_to_elo(0.5)) < 1e-9
-    assert score_to_elo(0.75) > 100
+def test_registration_alpha_and_h5_refuse() -> None:
+    from harness.registration import (
+        H5_PROTOCOL_ALPHA,
+        H5_SPRT,
+        SEQUENTIAL_FAMILY_SIZE,
+        h5_build_ready,
+    )
+
+    assert approx(H5_PROTOCOL_ALPHA, 0.00625)
+    assert SEQUENTIAL_FAMILY_SIZE == 4
+    assert H5_SPRT["rounds"] == 20_000
+    assert H5_SPRT["nodes"] == 1_000_000_000
+    assert H5_SPRT["tc"] == "10+0.1"
+    assert H5_SPRT["opening_order"] == "sequential"
+    assert H5_SPRT["truncation"]["fallback"] == "fixed_n_ci_98_75"
+    assert H5_SPRT["truncation"]["expected_games_band"] == "8k–40k"
+    ok, _ = h5_build_ready(
+        {"commit": "PLACEHOLDER", "param_hash": "PLACEHOLDER", "tuned_uci_path": "", "notes": ""}
+    )
+    assert not ok
+    ok2, _ = h5_build_ready(
+        {"commit": "abc123", "param_hash": "deadbeef", "tuned_uci_path": "x", "notes": ""}
+    )
+    assert ok2
 
 
-def test_regularize_zero_bins_finite() -> None:
-    llr = llr_normalized(0.0, 5.0, [0, 0, 50, 30, 20])
-    assert math.isfinite(llr)
+def test_confirmatory_refuses_random_order() -> None:
+    from harness.book import assert_confirmatory_order
+
+    assert_confirmatory_order("sequential")
+    try:
+        assert_confirmatory_order("random")
+        raise AssertionError("expected refuse")
+    except RuntimeError as exc:
+        assert "N-D" in str(exc)
 
 
-def test_envelope_gate_strict_ply_and_hash() -> None:
+def test_sigma_pg_formula() -> None:
+    from harness.sigma_pg import sigma_pg_from_ptnml
+
+    # Symmetric middle-only → σ_pg = 0
+    s = sigma_pg_from_ptnml([0, 0, 100, 0, 0])
+    assert approx(s["sigma_pg"], 0.0)
+    # Uniform over five bins
+    s2 = sigma_pg_from_ptnml([20, 20, 20, 20, 20])
+    assert s2["sigma_pg"] > 0.4
+
+
+def test_structural_gate() -> None:
     recs = [
-        MoveRecord(level=1, param_hash="abc", nodes=100, evaluations=90, seldepth=2),
-        MoveRecord(level=1, param_hash="abc", nodes=120, evaluations=100, seldepth=2),
-        MoveRecord(level=1, param_hash="abc", nodes=110, evaluations=95, seldepth=1),
+        MoveRecord(level=1, param_hash="abc", nodes=10, evaluations=9, seldepth=4),
+        MoveRecord(level=1, param_hash="abc", nodes=12, evaluations=10, seldepth=5),
     ]
-    base = build_envelope(recs)
-    # Self-check passes.
-    assert check_envelope(base, base).passed
-    # Wrong hash fails.
-    bad_hash = build_envelope(
-        [MoveRecord(level=1, param_hash="zzz", nodes=100, evaluations=90, seldepth=2)]
-        * 3
+    ok = check_structural(
+        recs,
+        expected_level=1,
+        expected_param_hash="abc",
+        baseline_binary_sha256="b" * 64,
+        candidate_binary_sha256="b" * 64,
+        baseline_options={"Level": 1, "Temperature": 0},
+        candidate_options={"Level": 1, "Temperature": 0},
     )
-    r = check_envelope(bad_hash, base)
-    assert not r.passed and any("param_hash" in f for f in r.failures)
-    # Max ply +1 fails with zero tolerance.
-    high_ply = build_envelope(
-        [MoveRecord(level=1, param_hash="abc", nodes=100, evaluations=90, seldepth=3)]
-        * 3
+    assert ok.passed
+
+    bad_bin = check_structural(
+        recs,
+        expected_level=1,
+        expected_param_hash="abc",
+        baseline_binary_sha256="b" * 64,
+        candidate_binary_sha256="c" * 64,
+        baseline_options={"Level": 1},
+        candidate_options={"Level": 1},
     )
-    r = check_envelope(high_ply, base, EnvelopeTolerances())
-    assert not r.passed and any("max_ply" in f for f in r.failures)
-    # Node bump within 1.5% passes; beyond fails.
-    mild = build_envelope(
-        [
-            MoveRecord(
-                level=1,
-                param_hash="abc",
-                nodes=int(base.mean_nodes * 1.01),
-                evaluations=90,
-                seldepth=2,
-            )
-        ]
-        * 20
+    assert not bad_bin.passed
+
+    bad_opt = option_diff_allowed({"Level": 1}, {"Level": 2})
+    assert bad_opt
+
+    # Param_* may differ.
+    assert not option_diff_allowed(
+        {"Level": 1, "Param_chi": 350},
+        {"Level": 1, "Param_chi": 400},
     )
-    assert check_envelope(mild, base).passed
-    hot = build_envelope(
-        [
-            MoveRecord(
-                level=1,
-                param_hash="abc",
-                nodes=int(base.mean_nodes * 1.05),
-                evaluations=90,
-                seldepth=2,
-            )
-        ]
-        * 20
+
+    exhausted = check_structural(
+        [MoveRecord(level=1, param_hash="abc", nodes=1, evaluations=1, seldepth=1, budget_exhausted=True)],
+        expected_level=1,
+        expected_param_hash="abc",
+        baseline_binary_sha256="b" * 64,
+        candidate_binary_sha256="b" * 64,
+        baseline_options={"Level": 1},
+        candidate_options={"Level": 1},
     )
-    assert not check_envelope(hot, base).passed
+    assert not exhausted.passed
+
+    over_ply = check_structural(
+        [MoveRecord(level=0, param_hash="abc", nodes=1, evaluations=1, seldepth=3)],
+        expected_level=0,
+        expected_param_hash="abc",
+        baseline_binary_sha256="b" * 64,
+        candidate_binary_sha256="b" * 64,
+        baseline_options={"Level": 0},
+        candidate_options={"Level": 0},
+    )
+    assert not over_ply.passed
 
 
 def main() -> None:

@@ -1,0 +1,23 @@
+{
+  "pairs": 500,
+  "games": 1000,
+  "ptnml": [
+    21,
+    15,
+    415,
+    15,
+    34
+  ],
+  "mean_pair_score": 0.513,
+  "var_pair": 0.031081,
+  "sigma_pg": 0.24932308356828897,
+  "drawishness_note": "Measure at Temperature=0; Exp0 T=30 \u03c3_pg must not be reused for judging budgets.",
+  "source_tag": "sigma_pg_L0",
+  "temperature": 0,
+  "stand_in_perturbation": {
+    "param": "chi",
+    "base_milli": 350,
+    "candidate_milli": 0,
+    "note": "Replace with tuned.uci vs baseline before locking N; Exp0 T=30 \u03c3_pg must not be reused."
+  }
+}
