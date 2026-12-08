@@ -52,6 +52,8 @@ fn main() {
     let mut suite_pool: Option<PathBuf> = None;
     let mut suite_size: usize = DEFAULT_SUITE_SIZE;
     let mut decision_suite: Option<PathBuf> = None;
+    let mut check_numerics = false;
+    let mut dump_path: Option<PathBuf> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -87,6 +89,8 @@ fn main() {
             "--decision-suite" => {
                 decision_suite = Some(PathBuf::from(need(&mut args, "--decision-suite")));
             }
+            "--check-numerics" => check_numerics = true,
+            "--dump-path" => dump_path = Some(PathBuf::from(need(&mut args, "--dump-path"))),
             "--verify-twice" => verify_twice = true,
             "--max-iters" => {
                 max_iters = need(&mut args, "--max-iters")
@@ -120,6 +124,13 @@ fn main() {
 
     // Ensure the committed table is loadable before any heavy work.
     let _ = table::load();
+
+    if check_numerics {
+        let path = epd.unwrap_or_else(|| usage("--check-numerics needs --epd"));
+        let dump = dump_path.unwrap_or_else(|| out_dir.join("sqerrs.bin"));
+        run_check_numerics(&path, &dump);
+        return;
+    }
 
     if materialize {
         let c = candidates.unwrap_or_else(|| usage("--materialize-dataset needs --candidates"));
@@ -323,22 +334,22 @@ fn run_pipeline(
     );
     println!("shipped: best val MSE={:.8}", shipped.best_val);
 
-    println!("=== diagnostic fit rho=0 no floors ===");
+    println!("=== diagnostic fit rho=0 no floors (warm start, ≤100 it) ===");
     let diagnostic = adam::fit(
         train,
         val,
         grad_samples,
-        &defaults,
+        &shipped.params,
         k,
         &active,
         &analytic_set,
         0.0,
-        max_iters,
+        100.min(max_iters),
         false,
     );
     println!("diagnostic: best val MSE={:.8}", diagnostic.best_val);
 
-    println!("=== chi=0 refit ===");
+    println!("=== chi=0 refit (warm start, ≤100 it) ===");
     let mut chi0_start = shipped.params.clone();
     chi0_start.set("chi", 0.0);
     let active_chi0: Vec<&str> = active.iter().copied().filter(|&n| n != "chi").collect();
@@ -356,7 +367,7 @@ fn run_pipeline(
         &active_chi0,
         &analytic_chi0,
         best_rho,
-        max_iters,
+        100.min(max_iters),
         true,
     );
     let mut chi0_params = chi0.params.clone();
@@ -365,18 +376,90 @@ fn run_pipeline(
     let val_chi0 = mse(val, &chi0_params, k);
     println!("chi=0 refit val MSE={val_chi0:.8}");
 
-    // Hessian @ optimum (shipped).
+    // Hessian @ optimum (shipped): freeze new near-nulls / continue if negative.
     println!("=== Hessian @ optimum ===");
-    let eig_opt = hessian::eigenvalues_at(&train[..hess_n], &shipped.params, k, &active);
+    let mut shipped = shipped;
+    let mut active = active;
+    let mut analytic_set = analytic_set;
+    let gauge_opt = hessian::gauge_fix(&train[..hess_n], &shipped.params, k, &active);
+    println!("opt noise floor: {:.6e}", gauge_opt.noise_floor);
     println!(
-        "opt eigenvalues: min={:.6e} max={:.6e}",
-        eig_opt.first().copied().unwrap_or(0.0),
-        eig_opt.last().copied().unwrap_or(0.0)
+        "opt condition before/after: {:.6e} / {:.6e}",
+        gauge_opt.cond_before, gauge_opt.cond_after
     );
+    println!(
+        "opt frozen by Hessian ({}): {:?}",
+        gauge_opt.frozen.len(),
+        gauge_opt.frozen
+    );
+    if !gauge_opt.negative_evals.is_empty() {
+        println!(
+            "opt negative eigenvalues ({}): {:?}",
+            gauge_opt.negative_evals.len(),
+            gauge_opt.negative_evals
+        );
+    }
+    println!("opt eigenvalues (ascending, {}):", gauge_opt.eigenvalues.len());
+    for (i, e) in gauge_opt.eigenvalues.iter().enumerate() {
+        println!("  λ_opt[{i:02}] = {e:.8e}");
+    }
+    println!("opt top components of smallest 5 eigenvectors:");
+    for (i, tops) in gauge_opt.smallest5_top.iter().enumerate() {
+        let comps: Vec<String> = tops.iter().map(|(n, v)| format!("{n}:{v:.4}")).collect();
+        println!("  evec_opt#{i}: {}", comps.join(", "));
+    }
+    let eig_opt = gauge_opt.eigenvalues.clone();
+    let need_opt_refit = !gauge_opt.frozen.is_empty() || !gauge_opt.negative_evals.is_empty();
+    if need_opt_refit {
+        println!(
+            "=== post-optimum freeze/negative refit (≤100 it); new freezes={:?} ===",
+            gauge_opt.frozen
+        );
+        active = gauge_opt.active.clone();
+        analytic_set.retain(|n| active.contains(n));
+        shipped = adam::fit(
+            train,
+            val,
+            grad_samples,
+            &shipped.params,
+            k,
+            &active,
+            &analytic_set,
+            best_rho,
+            100.min(max_iters),
+            true,
+        );
+        println!("post-opt refit val MSE={:.8}", shipped.best_val);
+    }
 
     println!("=== k refit at shipped params ===");
+    let k_before_refit = k;
     k = fit_scale(train, &shipped.params);
-    println!("refitted k = {k:.8}");
+    println!(
+        "k before Stage A = {k_v01:.8}; after = {k:.8}; Δk = {:+.8}",
+        k - k_before_refit
+    );
+    assert!(
+        (0.05..=2.0).contains(&k) && k > 0.0500001 && k < 1.999999,
+        "k* must be interior to [0.05, 2.0], got {k}"
+    );
+    if (k - k_before_refit).abs() / k_before_refit.max(1e-12) > 0.05 {
+        println!("=== |Δk|/k > 5%: one more fit pass at new k (≤100 it) ===");
+        shipped = adam::fit(
+            train,
+            val,
+            grad_samples,
+            &shipped.params,
+            k,
+            &active,
+            &analytic_set,
+            best_rho,
+            100.min(max_iters),
+            true,
+        );
+        k = fit_scale(train, &shipped.params);
+        println!("post-Δk pass: val MSE={:.8} k={k:.8}", shipped.best_val);
+    }
     let k_fit1 = k;
     let k_fit2 = fit_scale(train, &diagnostic.params);
     println!("diagnostic k = {k_fit2:.8}");
@@ -507,6 +590,51 @@ fn run_pipeline(
         }
         println!("verify-twice: bit-identical MSE and gradient OK");
     }
+}
+
+fn run_check_numerics(epd: &str, dump_path: &Path) {
+    use nabla_tune::loss::{mse, sqerrs_with_config, EVAL_L1};
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::io::Write;
+
+    let samples = load_epd(epd);
+    if samples.is_empty() {
+        usage("--check-numerics: empty EPD");
+    }
+    let params = Params::default();
+    let k = fit_scale(&samples, &params);
+    let errs = sqerrs_with_config(&samples, &params, k, &EVAL_L1);
+    let m = mse(&samples, &params, k);
+    if let Some(parent) = dump_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    {
+        let mut f = fs::File::create(dump_path).expect("create dump");
+        for e in &errs {
+            f.write_all(&e.to_le_bytes()).expect("write err");
+        }
+    }
+    let active = table::tuned();
+    let analytic = table::analytic();
+    let g = grad::gradient(&samples, &params, k, &params, 0.0, &active, &analytic);
+    let mut hasher = DefaultHasher::new();
+    for x in &g {
+        x.to_bits().hash(&mut hasher);
+    }
+    let grad_sha = format!("{:016x}", hasher.finish());
+    let meta = json!({
+        "n": samples.len(),
+        "k": k,
+        "mse": m,
+        "mse_bits": m.to_bits(),
+        "grad_sha256": grad_sha,
+        "threads": std::env::var("RAYON_NUM_THREADS").unwrap_or_else(|_| "default".into()),
+        "dump": dump_path.display().to_string(),
+    });
+    let meta_path = dump_path.with_extension("json");
+    fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap() + "\n").unwrap();
+    println!("{}", serde_json::to_string_pretty(&meta).unwrap());
 }
 
 fn load_decision_suite(explicit: Option<&Path>, _out_dir: &Path) -> Vec<Sample> {

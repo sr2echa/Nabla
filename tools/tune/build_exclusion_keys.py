@@ -60,9 +60,15 @@ def add_epd(fens: set[str], path: Path) -> int:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        # EPD: up to 4 fields, then ops (bm/id/;). Prefer first 4 tokens.
         fen_part = line.split(";")[0].strip()
+        toks = fen_part.split()
+        if len(toks) >= 4:
+            fen_part = " ".join(toks[:4]) + " 0 1"
+        elif fen_part.count(" ") < 5:
+            fen_part = fen_part + " 0 1"
         try:
-            board = chess.Board(fen_part if fen_part.count(" ") >= 5 else fen_part + " 0 1")
+            board = chess.Board(fen_part)
             fens.add(board.fen())
             n += 1
         except ValueError:

@@ -1,0 +1,195 @@
+{
+  "version": "texel-v2.1",
+  "seed": 20261208,
+  "created_utc": "2026-12-08T08:18:10Z",
+  "sources": [
+    {
+      "url": "https://database.lichess.org/standard/lichess_db_standard_rated_2020-01.pgn.zst",
+      "path": "/tmp/lichess/lichess_db_standard_rated_2020-01.pgn.zst",
+      "sha256": "8849b7c81f0a0d8815dd3166b6ee1648818b9670fc90e262da8f1599db389f3c",
+      "bytes": 13748491880,
+      "name": "lichess_db_standard_rated_2020-01.pgn.zst",
+      "license": "CC0",
+      "publisher": "database.lichess.org",
+      "verified": "2026-12-08"
+    }
+  ],
+  "filters": {
+    "rated_standard": true,
+    "min_rating_both": 2200,
+    "termination": "Normal",
+    "time_control": {
+      "estimate": "base + 40 * increment",
+      "rapid_classical_min_seconds": 480,
+      "include_blitz": true,
+      "blitz_min_seconds_if_included": 180
+    },
+    "min_ply": 16,
+    "skip_in_check": true,
+    "is_truly_quiet": "L1 static == qsearch with Params::default v0.1; EPD frozen",
+    "max_positions_per_game": 8,
+    "dedupe": "zobrist global before split; mean label; first game in file order",
+    "split": "by game 90/5/5 seed 20261208",
+    "label": "game result White POV {1, 0.5, 0}",
+    "exclusions": "books/suites/bench/Exp6/7 Zobrist keys when provided to materialize"
+  },
+  "tc_mix": {
+    "rapid_classical": 4879,
+    "blitz": 298501
+  },
+  "tc_mix_note": "HEADLINE FALLBACK: rapid/classical + blitz",
+  "month_yields": [
+    {
+      "games_seen": 26170946,
+      "games_kept": 303380,
+      "candidates": 2400000,
+      "tc_mix_games": {
+        "rapid_classical": 4879,
+        "blitz": 298501
+      },
+      "stopping_rule": "candidate_cap total>=2400000 after month_games=26170946",
+      "min_tc_seconds": 180,
+      "source": "lichess_db_standard_rated_2020-01.pgn.zst"
+    }
+  ],
+  "materialize": {
+    "counts": {
+      "all_quiet_deduped": 1546418,
+      "candidates": 2400000,
+      "exclusions": 317664,
+      "games_test": 9667,
+      "games_train": 174009,
+      "games_val": 9667,
+      "quiet_raw": 1605148,
+      "test": 49845,
+      "train": 899984,
+      "val": 50171
+    },
+    "dedupe": "zobrist global; mean label; first game_id in file order",
+    "exclusions_path": "tune/data/exclusion_fens.txt",
+    "phi_buckets": {
+      "all": {
+        "[.25,.5)": 150140,
+        "[.5,.75)": 159248,
+        "[.75,1]": 558645,
+        "[0,.25)": 131967
+      },
+      "test": {
+        "[.25,.5)": 7512,
+        "[.5,.75)": 7764,
+        "[.75,1]": 28002,
+        "[0,.25)": 6567
+      },
+      "train": {
+        "[.25,.5)": 135112,
+        "[.5,.75)": 143567,
+        "[.75,1]": 502434,
+        "[0,.25)": 118871
+      },
+      "val": {
+        "[.25,.5)": 7516,
+        "[.5,.75)": 7917,
+        "[.75,1]": 28209,
+        "[0,.25)": 6529
+      }
+    },
+    "seed": 20261208,
+    "stopping_rule_quiet": "kept min(deduped, target_quiet=1000000); quiet_before_dedupe=1605148; deduped_before_cap=1546418",
+    "suite_1k": {
+      "n": 1000,
+      "path": "tune/data/suite_1k.epd",
+      "pool": "tune/data/candidates.raw.epd",
+      "pool_in_val_games": 77031,
+      "requested": 1000,
+      "seed": 20261208,
+      "source": "suite_pool",
+      "stopgap": false
+    },
+    "target_quiet": 1000000,
+    "wdl": {
+      "test": {
+        "D": 4585,
+        "L": 21610,
+        "W": 23650,
+        "n": 49845
+      },
+      "train": {
+        "D": 84539,
+        "L": 388865,
+        "W": 426580,
+        "n": 899984
+      },
+      "val": {
+        "D": 4698,
+        "L": 21757,
+        "W": 23716,
+        "n": 50171
+      }
+    }
+  },
+  "output_sha256": {
+    "train.epd": "59a05ea97280fdf2f3d581b3dc3c0fb2afb6b6c7cc316ae43dd7de9dcbddc5a2",
+    "val.epd": "cdb7b856cb1ed55b6890a297a9ffaf000449e292e7d92184e9b6a8c031e7700c",
+    "test.epd": "3f9a2e451a3b16d404fb30481825da0fd6d1d0eb889dd75da0c045b03a50cdb7",
+    "sample_20k.epd": "74bdaf5d192c50089370ac3496fda9704e7f8277219a32e04f6536a568cd0504",
+    "suite_1k.epd": "6856ed0f9d4088c40a1489718efbba0ca4a4827a075ea487653416a243fc16c1"
+  },
+  "counts": {
+    "all_quiet_deduped": 1546418,
+    "candidates": 2400000,
+    "exclusions": 317664,
+    "games_test": 9667,
+    "games_train": 174009,
+    "games_val": 9667,
+    "quiet_raw": 1605148,
+    "test": 49845,
+    "train": 899984,
+    "val": 50171
+  },
+  "wdl": {
+    "test": {
+      "D": 4585,
+      "L": 21610,
+      "W": 23650,
+      "n": 49845
+    },
+    "train": {
+      "D": 84539,
+      "L": 388865,
+      "W": 426580,
+      "n": 899984
+    },
+    "val": {
+      "D": 4698,
+      "L": 21757,
+      "W": 23716,
+      "n": 50171
+    }
+  },
+  "phi_buckets": {
+    "all": {
+      "[.25,.5)": 150140,
+      "[.5,.75)": 159248,
+      "[.75,1]": 558645,
+      "[0,.25)": 131967
+    },
+    "test": {
+      "[.25,.5)": 7512,
+      "[.5,.75)": 7764,
+      "[.75,1]": 28002,
+      "[0,.25)": 6567
+    },
+    "train": {
+      "[.25,.5)": 135112,
+      "[.5,.75)": 143567,
+      "[.75,1]": 502434,
+      "[0,.25)": 118871
+    },
+    "val": {
+      "[.25,.5)": 7516,
+      "[.5,.75)": 7917,
+      "[.75,1]": 28209,
+      "[0,.25)": 6529
+    }
+  }
+}

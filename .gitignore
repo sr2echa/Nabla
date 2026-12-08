@@ -8,3 +8,13 @@
 /tools/bench-bin
 /tools/baselines/target
 /benchmarks/raw
+
+# Stage-A Texel datasets (full EPDs stay local; sample+manifest committed)
+/tune/data/candidates.raw.epd
+/tune/data/train.epd
+/tune/data/val.epd
+/tune/data/test.epd
+/tune/data/exclusion_fens.txt
+/tune/data/exp6_exclusion_fens.txt
+/tune/data/manifest_partial.json
+/tune/out/

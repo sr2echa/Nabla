@@ -247,6 +247,8 @@ def materialize(nabla_tune: Path, candidates: Path, out_dir: Path) -> dict:
     ]
     if exclusions.exists():
         cmd.extend(["--exclusions", str(exclusions)])
+    # Root-decision suite from val-split games, not restricted to quiet (§2 F4).
+    cmd.extend(["--suite-pool", str(candidates)])
     print("running:", " ".join(cmd), flush=True)
     subprocess.check_call(cmd)
     with (out_dir / "manifest_partial.json").open() as f:
