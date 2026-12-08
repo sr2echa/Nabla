@@ -7,11 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lib]
+name = "nabla_tune"
+path = "src/lib.rs"
+
 [[bin]]
 name = "nabla-tune"
 path = "src/main.rs"
 
 [dependencies]
+csv = "1"
 libm.workspace = true
 nabla-core.workspace = true
 shakmaty.workspace = true

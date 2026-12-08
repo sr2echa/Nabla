@@ -2,84 +2,83 @@
 
 use nabla_core::Params;
 use nalgebra::DMatrix;
+use rayon::prelude::*;
 
-use crate::knobs;
-use crate::loss::{Sample, mse, project};
+use crate::loss::{Sample, mse_serial, project};
+use crate::table;
+
+/// FD step fraction of range width (noise probe uses half of this).
+pub const HESS_FD_FRAC: f32 = 1e-2;
 
 pub struct GaugeResult {
     pub frozen: Vec<String>,
     pub eigenvalues: Vec<f64>,
+    pub negative_evals: Vec<f64>,
     pub smallest5_top: Vec<Vec<(String, f64)>>,
     pub cond_before: f64,
     pub cond_after: f64,
     pub active: Vec<&'static str>,
+    pub noise_floor: f64,
+    /// Report-only 50×50 block eigenvalues (46 T + 4 θ).
+    pub report_50_eigenvalues: Vec<f64>,
 }
 
-/// Build the Hessian of train MSE w.r.t. range-normalised parameters
-/// $u_i = (w_i - w_i^\text{min}) / \mathrm{width}_i$ at the current defaults.
-pub fn gauge_fix(
+fn build_hessian(
     samples: &[Sample],
     params: &Params,
-    k: f32,
-    candidates: &[&'static str],
+    k: f64,
+    names: &[&str],
     fd_frac: f32,
-    eig_tol: f64,
-) -> GaugeResult {
-    let n = candidates.len();
+) -> DMatrix<f64> {
+    let n = names.len();
     let mut h = DMatrix::<f64>::zeros(n, n);
-    let widths: Vec<f32> = candidates.iter().map(|n| knobs::range_width(n)).collect();
+    let widths: Vec<f32> = names.iter().map(|n| table::range_width(n)).collect();
     let steps: Vec<f32> = widths.iter().map(|&w| (fd_frac * w).max(1e-5)).collect();
+    let f0 = mse_serial(samples, params, k);
 
-    let f0 = mse(samples, params, k) as f64;
-
-    // Diagonal: (f(x+h) - 2f + f(x-h)) / h_u^2 where h_u = h/width (normalised).
     let mut f_plus = vec![0.0f64; n];
     let mut f_minus = vec![0.0f64; n];
     for i in 0..n {
         let mut p = params.clone();
         let mut m = params.clone();
-        let base = params.get(candidates[i]).unwrap_or(0.0);
-        p.set(candidates[i], base + steps[i]);
-        m.set(candidates[i], base - steps[i]);
-        project(&mut p, &[candidates[i]]);
-        project(&mut m, &[candidates[i]]);
-        f_plus[i] = mse(samples, &p, k) as f64;
-        f_minus[i] = mse(samples, &m, k) as f64;
+        let base = params.get(names[i]).unwrap_or(0.0);
+        p.set(names[i], base + steps[i]);
+        m.set(names[i], base - steps[i]);
+        project(&mut p, &[names[i]], true);
+        project(&mut m, &[names[i]], true);
+        f_plus[i] = mse_serial(samples, &p, k);
+        f_minus[i] = mse_serial(samples, &m, k);
         let hu = f64::from(steps[i] / widths[i]);
         h[(i, i)] = (f_plus[i] - 2.0 * f0 + f_minus[i]) / (hu * hu);
     }
 
-    // Off-diagonal central mixed differences in normalised coords.
-    // Parallel over unordered pairs; results collected then written in index order.
-    use rayon::prelude::*;
     let pairs: Vec<(usize, usize)> = (0..n)
         .flat_map(|i| ((i + 1)..n).map(move |j| (i, j)))
         .collect();
     let pair_vals: Vec<((usize, usize), f64)> = pairs
         .par_iter()
         .map(|&(i, j)| {
-            let base_i = params.get(candidates[i]).unwrap_or(0.0);
-            let base_j = params.get(candidates[j]).unwrap_or(0.0);
+            let base_i = params.get(names[i]).unwrap_or(0.0);
+            let base_j = params.get(names[j]).unwrap_or(0.0);
             let mut pp = params.clone();
             let mut pm = params.clone();
             let mut mp = params.clone();
             let mut mm = params.clone();
-            pp.set(candidates[i], base_i + steps[i]);
-            pp.set(candidates[j], base_j + steps[j]);
-            pm.set(candidates[i], base_i + steps[i]);
-            pm.set(candidates[j], base_j - steps[j]);
-            mp.set(candidates[i], base_i - steps[i]);
-            mp.set(candidates[j], base_j + steps[j]);
-            mm.set(candidates[i], base_i - steps[i]);
-            mm.set(candidates[j], base_j - steps[j]);
+            pp.set(names[i], base_i + steps[i]);
+            pp.set(names[j], base_j + steps[j]);
+            pm.set(names[i], base_i + steps[i]);
+            pm.set(names[j], base_j - steps[j]);
+            mp.set(names[i], base_i - steps[i]);
+            mp.set(names[j], base_j + steps[j]);
+            mm.set(names[i], base_i - steps[i]);
+            mm.set(names[j], base_j - steps[j]);
             for p in [&mut pp, &mut pm, &mut mp, &mut mm] {
-                project(p, &[candidates[i], candidates[j]]);
+                project(p, &[names[i], names[j]], true);
             }
-            // Serial MSE inside: outer rayon already saturates cores.
-            let fpp = crate::loss::mse_serial_pub(samples, &pp, k) as f64;
-            let fpm = crate::loss::mse_serial_pub(samples, &pm, k) as f64;
-            let fmp = crate::loss::mse_serial_pub(samples, &mp, k) as f64;
-            let fmm = crate::loss::mse_serial_pub(samples, &mm, k) as f64;
+            let fpp = mse_serial(samples, &pp, k);
+            let fpm = mse_serial(samples, &pm, k);
+            let fmp = mse_serial(samples, &mp, k);
+            let fmm = mse_serial(samples, &mm, k);
             let hu = f64::from(steps[i] / widths[i]);
             let hv = f64::from(steps[j] / widths[j]);
             let hij = (fpp - fpm - fmp + fmm) / (4.0 * hu * hv);
@@ -90,10 +89,40 @@ pub fn gauge_fix(
         h[(i, j)] = hij;
         h[(j, i)] = hij;
     }
+    (&h + h.transpose()) * 0.5
+}
 
-    let sym = (&h + h.transpose()) * 0.5;
-    let eig = sym.clone().symmetric_eigen();
-    // Sort eigenvalues ascending; track original indices.
+fn noise_floor_from_repeat(
+    samples: &[Sample],
+    params: &Params,
+    k: f64,
+    names: &[&str],
+    h_coarse: &DMatrix<f64>,
+) -> f64 {
+    // Repeat at half step (5e-3 width) and take max absolute entry difference.
+    let h_fine = build_hessian(samples, params, k, names, HESS_FD_FRAC * 0.5);
+    let n = names.len();
+    let mut max_diff = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            max_diff = max_diff.max((h_coarse[(i, j)] - h_fine[(i, j)]).abs());
+        }
+    }
+    max_diff
+}
+
+/// Gauge-fix the 46×46 T-block; also build a report-only 50×50 with θ.
+pub fn gauge_fix(
+    samples: &[Sample],
+    params: &Params,
+    k: f64,
+    candidates: &[&'static str],
+) -> GaugeResult {
+    let n = candidates.len();
+    let h = build_hessian(samples, params, k, candidates, HESS_FD_FRAC);
+    let noise_floor = noise_floor_from_repeat(samples, params, k, candidates, &h);
+
+    let eig = h.clone().symmetric_eigen();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
         eig.eigenvalues[a]
@@ -101,17 +130,18 @@ pub fn gauge_fix(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let eigenvalues: Vec<f64> = order.iter().map(|&i| eig.eigenvalues[i]).collect();
+    let negative_evals: Vec<f64> = eigenvalues.iter().copied().filter(|&e| e < 0.0).collect();
     let max_eig = eigenvalues
         .iter()
-        .cloned()
+        .map(|e| e.abs())
         .fold(0.0f64, f64::max)
-        .abs()
         .max(1e-30);
     let min_abs = eigenvalues
         .iter()
         .map(|e| e.abs())
         .fold(f64::INFINITY, f64::min);
     let cond_before = max_eig / min_abs.max(1e-30);
+    let null_tol = (1e-6 * max_eig).max(noise_floor);
 
     let mut smallest5_top = Vec::new();
     for &idx in order.iter().take(5) {
@@ -127,24 +157,25 @@ pub fn gauge_fix(
         );
     }
 
-    // Freeze one param per near-null eigenvector.
-    let mut frozen_set: Vec<bool> = vec![false; n];
-    let mut frozen_names: Vec<String> = Vec::new();
+    let mut frozen_set = vec![false; n];
+    let mut frozen_names = Vec::new();
     for &idx in &order {
         let lam = eig.eigenvalues[idx];
-        if lam.abs() >= eig_tol * max_eig {
+        if lam.abs() >= null_tol {
             continue;
         }
         let col = eig.eigenvectors.column(idx);
-        // Among not-yet-frozen, pick largest |component|, tie-break by preference then name.
         let mut best: Option<(usize, f64, i32)> = None;
         for r in 0..n {
             if frozen_set[r] {
                 continue;
             }
+            // Never freeze θ (should not appear in the T-block anyway).
+            if table::theta_names().contains(&candidates[r]) {
+                continue;
+            }
             let mag = col[r].abs();
-            let pref = knobs::freeze_preference(candidates[r]);
-            let cand = (r, mag, pref);
+            let pref = table::freeze_preference(candidates[r]);
             let take = match best {
                 None => true,
                 Some((_, bm, bp)) => {
@@ -158,37 +189,21 @@ pub fn gauge_fix(
                 }
             };
             if take {
-                best = Some(cand);
+                best = Some((r, mag, pref));
             }
         }
         if let Some((r, _, _)) = best {
             let max_mag = col.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
             let mut chosen = r;
-            // Prefer sigma_b / d_max over g_0 when they sit in the same null space.
             if candidates[r] == "g_0" {
                 for name in ["sigma_b", "d_max"] {
-                    if let Some(ai) = candidates.iter().position(|c| *c == name) {
-                        if !frozen_set[ai] && col[ai].abs() >= 0.5 * max_mag {
-                            chosen = ai;
-                            break;
-                        }
-                    }
-                }
-            }
-            // Do not freeze alpha_p unless the Hessian leaves no alternative.
-            if candidates[chosen] == "alpha_p" {
-                let mut alt = None;
-                for r2 in 0..n {
-                    if frozen_set[r2] || r2 == chosen {
-                        continue;
-                    }
-                    if col[r2].abs() >= 0.25 * max_mag {
-                        alt = Some(r2);
+                    if let Some(ai) = candidates.iter().position(|c| *c == name)
+                        && !frozen_set[ai]
+                        && col[ai].abs() >= 0.5 * max_mag
+                    {
+                        chosen = ai;
                         break;
                     }
-                }
-                if let Some(a) = alt {
-                    chosen = a;
                 }
             }
             frozen_set[chosen] = true;
@@ -203,38 +218,66 @@ pub fn gauge_fix(
         .map(|(_, n)| *n)
         .collect();
 
-    // Condition number of the active principal submatrix (approx via remaining evals
-    // recomputed on the sub-Hessian).
     let m = active.len();
     let cond_after = if m == 0 {
         1.0
     } else {
-        let mut idx_map = Vec::new();
-        for (i, &name) in candidates.iter().enumerate() {
-            if active.contains(&name) {
-                idx_map.push(i);
-            }
-        }
+        let idx_map: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| active.contains(name).then_some(i))
+            .collect();
         let mut sub = DMatrix::<f64>::zeros(m, m);
         for a in 0..m {
             for b in 0..m {
-                sub[(a, b)] = sym[(idx_map[a], idx_map[b])];
+                sub[(a, b)] = h[(idx_map[a], idx_map[b])];
             }
         }
         let se = sub.symmetric_eigen();
-        let mut ev: Vec<f64> = se.eigenvalues.iter().cloned().collect();
-        ev.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let mx = ev.iter().map(|e| e.abs()).fold(0.0f64, f64::max).max(1e-30);
-        let mn = ev.iter().map(|e| e.abs()).fold(f64::INFINITY, f64::min);
+        let mx = se
+            .eigenvalues
+            .iter()
+            .map(|e| e.abs())
+            .fold(0.0f64, f64::max)
+            .max(1e-30);
+        let mn = se
+            .eigenvalues
+            .iter()
+            .map(|e| e.abs())
+            .fold(f64::INFINITY, f64::min);
         mx / mn.max(1e-30)
     };
+
+    // Report-only 50×50: T-block ∪ θ.
+    let mut report_names: Vec<&str> = candidates.to_vec();
+    for &th in table::theta_names() {
+        if !report_names.contains(&th) {
+            report_names.push(th);
+        }
+    }
+    let report_h = build_hessian(samples, params, k, &report_names, HESS_FD_FRAC);
+    let report_eig = report_h.symmetric_eigen();
+    let mut report_50_eigenvalues: Vec<f64> = report_eig.eigenvalues.iter().cloned().collect();
+    report_50_eigenvalues.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
     GaugeResult {
         frozen: frozen_names,
         eigenvalues,
+        negative_evals,
         smallest5_top,
         cond_before,
         cond_after,
         active,
+        noise_floor,
+        report_50_eigenvalues,
     }
+}
+
+/// Hessian eigenvalues at an arbitrary point (post-fit report).
+pub fn eigenvalues_at(samples: &[Sample], params: &Params, k: f64, names: &[&str]) -> Vec<f64> {
+    let h = build_hessian(samples, params, k, names, HESS_FD_FRAC);
+    let eig = h.symmetric_eigen();
+    let mut v: Vec<f64> = eig.eigenvalues.iter().cloned().collect();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v
 }

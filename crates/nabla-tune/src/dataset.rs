@@ -32,7 +32,7 @@ struct Cand {
     phi: f32,
 }
 
-/// Load a frozen labelled EPD (`fen; result`). Does **not** re-filter quietness.
+/// Load a frozen labelled EPD (`fen; result[; game_id…]`). Does **not** re-filter quietness.
 pub fn load_epd(path: &str) -> Vec<Sample> {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     let mut out = Vec::new();
@@ -41,21 +41,44 @@ pub fn load_epd(path: &str) -> Vec<Sample> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let Some((fen_part, res_part)) = trimmed.split_once(';') else {
+        let parts: Vec<&str> = trimmed.split(';').collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let fen_part = parts[0];
+        let Some(result) = parts.get(1).and_then(|p| parse_result(p)) else {
             continue;
         };
-        let Some(result) = parse_result(res_part.split(';').next().unwrap_or(res_part)) else {
-            continue;
-        };
+        let game_id = parts
+            .get(2)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let Ok(fen) = Fen::from_ascii(fen_part.trim().as_bytes()) else {
             continue;
         };
         let Ok(pos) = fen.into_position::<Chess>(CastlingMode::Standard) else {
             continue;
         };
-        out.push(Sample { pos, result });
+        out.push(Sample {
+            pos,
+            result,
+            game_id,
+        });
     }
     out
+}
+
+/// Load `train.epd` / `val.epd` / `test.epd` from a suite directory.
+pub fn load_suite(dir: &Path) -> (Vec<Sample>, Vec<Sample>, Vec<Sample>) {
+    let train = load_epd(dir.join("train.epd").to_str().expect("utf8 path"));
+    let val = load_epd(dir.join("val.epd").to_str().expect("utf8 path"));
+    let test_path = dir.join("test.epd");
+    let test = if test_path.exists() {
+        load_epd(test_path.to_str().expect("utf8 path"))
+    } else {
+        Vec::new()
+    };
+    (train, val, test)
 }
 
 pub fn parse_result(raw: &str) -> Option<f32> {
@@ -72,11 +95,13 @@ pub fn parse_result(raw: &str) -> Option<f32> {
 }
 
 /// Deterministic split of game ids: 90% train / 5% val / 5% test.
-fn split_games(game_ids: &[String], seed: u64) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
+fn split_games(
+    game_ids: &[String],
+    seed: u64,
+) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let mut ids = game_ids.to_vec();
     ids.sort();
     ids.dedup();
-    // xorshift64*
     let mut state = seed | 1;
     let mut rnd = || {
         state ^= state << 13;
@@ -84,7 +109,6 @@ fn split_games(game_ids: &[String], seed: u64) -> (HashSet<String>, HashSet<Stri
         state ^= state << 17;
         state
     };
-    // Fisher–Yates
     for i in (1..ids.len()).rev() {
         let j = (rnd() as usize) % (i + 1);
         ids.swap(i, j);
@@ -98,18 +122,22 @@ fn split_games(game_ids: &[String], seed: u64) -> (HashSet<String>, HashSet<Stri
     (train, val, test)
 }
 
-fn write_epd(path: &Path, rows: &[(String, f32)]) {
+fn write_epd(path: &Path, rows: &[(String, f32, String)]) {
     let mut f = File::create(path).expect("create epd");
-    for (fen, r) in rows {
-        writeln!(f, "{fen}; {r}").expect("write");
+    for (fen, r, gid) in rows {
+        if gid.is_empty() {
+            writeln!(f, "{fen}; {r}").expect("write");
+        } else {
+            writeln!(f, "{fen}; {r}; {gid}").expect("write");
+        }
     }
 }
 
-fn wdl_balance(rows: &[(String, f32)]) -> Value {
+fn wdl_balance(rows: &[(String, f32, String)]) -> Value {
     let mut w = 0usize;
     let mut d = 0usize;
     let mut l = 0usize;
-    for (_, r) in rows {
+    for (_, r, _) in rows {
         if (*r - 1.0).abs() < 1e-6 {
             w += 1;
         } else if (*r - 0.5).abs() < 1e-6 {
@@ -157,10 +185,8 @@ pub fn materialize_dataset(
         .map_while(Result::ok)
         .filter(|l| !l.trim().is_empty())
         .collect();
-    // Preserve file order (deterministic).
     println!("candidates loaded: {}", raw_lines.len());
 
-    // Parse + quiet-filter in ordered chunks.
     let n_chunks = raw_lines.len().div_ceil(crate::loss::CHUNK);
     let mut chunk_outs: Vec<Vec<Cand>> = (0..n_chunks).map(|_| Vec::new()).collect();
     chunk_outs
@@ -213,7 +239,6 @@ pub fn materialize_dataset(
         "kept min(quiet, target_quiet={target_quiet}); quiet_before_cap={quiet_before_cap}"
     );
 
-    // Global Zobrist dedupe keeping first occurrence.
     let mut seen = HashSet::new();
     let mut deduped = Vec::new();
     for c in quiet {
@@ -235,10 +260,9 @@ pub fn materialize_dataset(
     let mut val_phi = Vec::new();
     let mut test_phi = Vec::new();
 
-    // Assign by game; then drop later-split collisions.
     for c in &deduped {
         if train_g.contains(&c.game_id) {
-            train.push((c.fen.clone(), c.result));
+            train.push((c.fen.clone(), c.result, c.game_id.clone()));
             train_z.insert(c.zobrist);
             train_phi.push(c.phi);
         }
@@ -248,7 +272,7 @@ pub fn materialize_dataset(
             if train_z.contains(&c.zobrist) {
                 continue;
             }
-            val.push((c.fen.clone(), c.result));
+            val.push((c.fen.clone(), c.result, c.game_id.clone()));
             val_z.insert(c.zobrist);
             val_phi.push(c.phi);
         }
@@ -258,7 +282,7 @@ pub fn materialize_dataset(
             if train_z.contains(&c.zobrist) || val_z.contains(&c.zobrist) {
                 continue;
             }
-            test.push((c.fen.clone(), c.result));
+            test.push((c.fen.clone(), c.result, c.game_id.clone()));
             test_phi.push(c.phi);
         }
     }
@@ -304,7 +328,10 @@ pub fn materialize_dataset(
     });
 
     let man_path = out_dir.join("manifest_partial.json");
-    fs::write(&man_path, serde_json::to_string_pretty(&manifest).unwrap() + "\n")
-        .expect("write manifest_partial");
+    fs::write(
+        &man_path,
+        serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+    )
+    .expect("write manifest_partial");
     manifest
 }

@@ -17,9 +17,7 @@ pub mod select;
 pub mod snapshot;
 pub mod transport;
 
-pub use energy::{
-    ABLATE_KING_PHI_BIT, EvalConfig, Term, Terms, evaluate, evaluate_with_fields,
-};
+pub use energy::{ABLATE_KING_PHI_BIT, EvalConfig, Term, Terms, evaluate, evaluate_with_fields};
 pub use params::Params;
 pub use select::{Candidate, Decision, Level, SearchConfig, decide};
 pub use snapshot::{
