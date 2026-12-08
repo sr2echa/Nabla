@@ -83,12 +83,12 @@ trap cleanup EXIT
 OLD_REF=""
 if git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
   OLD_REF="$(git rev-parse "refs/heads/${BRANCH}")"
-  git worktree add --detach "$WORK" "$BRANCH"
+  git worktree add --detach "$WORK" "$BRANCH" >/dev/null
   WT_ADDED=1
 else
-  git worktree add --detach "$WORK" "$(git rev-parse HEAD)"
+  git worktree add --detach "$WORK" "$(git rev-parse HEAD)" >/dev/null
   WT_ADDED=1
-  git -C "$WORK" checkout --orphan "$BRANCH"
+  git -C "$WORK" checkout --orphan "$BRANCH" >/dev/null
   # Fail closed if the orphan tree cannot be cleared (no ``|| true``).
   if [[ -n "$(git -C "$WORK" ls-files)" ]]; then
     git -C "$WORK" rm -rf -q .
