@@ -93,9 +93,16 @@ Stop-line parser matches only fastchess's own output lines of the form
 `SPRT ([elo0, elo1]) completed - H0|H1 was accepted` — never engine UCI /
 `info string` text. Evidence under `tools/benchmark/smoke/sprt_cap_evidence/`
 (pinned binary SHA `091bf93d…b31f`, each log with `.cmd.txt` / `.meta.json` /
-`.epd`). Finite mid-band: no stop at the cap. Live early-stop log
-(`sprt_stop_early.stdout.txt`) carries a real
+`.epd` / `stdout_sha256`). `*.stdout.txt` files are **byte-exact raw**
+fastchess output — never edit or overwrite them; add a separate
+`*.filtered.txt` if a cleaned view is needed. Finite mid-band: no stop at the
+cap. Live early-stop log (`sprt_stop_early.stdout.txt`) carries a real
 `SPRT ([0.00, 50.00]) completed - H0 was accepted` line.
+
+fastchess may warn that Nabla has no `Threads`/`Hash` UCI options; Nabla does
+not advertise them (confirmed via `uci`). The harness injects
+`option.Threads=1` / `option.Hash=16` only for Stockfish baselines
+(`harness/config.py`), so those settings are **no-ops for Nabla**.
 
 `recompute-h5-p90 --from-json` accepts only the canonical live name
 `sigma_pg_L1.json` under the resolved `RUN_DIR` or `artifacts/sigma_pg_L1/`;

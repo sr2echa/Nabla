@@ -1,5 +1,6 @@
 {
   "log": "sprt_cap_finite.stdout.txt",
+  "stdout_sha256": "f7f06c5daa768a93343c02b931397c833b577264e9262d56d035bacbe8f34624",
   "purpose": "Finite LLR between bounds at cap with ≥2 occupied ptnml bins — settles 3d",
   "command_file": "sprt_cap_finite.cmd.txt",
   "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
@@ -8,6 +9,7 @@
     "Nabla-base": "c3deee9880eb64dc",
     "Nabla-mu43": "f4470db3bc5af91b"
   },
+  "raw_evidence_note": "stdout is byte-exact raw fastchess output; never overwrite",
   "epd": {
     "file": "sprt_cap_finite.epd",
     "sha256": "61d0357d9a4a46852892cdc9ba4dccad0fe47bc6c27e8a893a70869261a9789f",

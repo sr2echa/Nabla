@@ -4,7 +4,9 @@ Plumbing only. Openings outside every registered audit slice
 (`noob.shuf` indices ≥ 49,501). Not a measurement.
 
 Each log has a matching `.cmd.txt`, `.meta.json` (binary SHA256s, param_hashes,
-epd SHA + index range), and `.epd`.
+epd SHA + index range, **`stdout_sha256`**), and `.epd`. Every `*.stdout.txt`
+is **byte-exact raw** fastchess output — never edit it; add a separate
+`*.filtered.txt` (naming the filter) if a cleaned view is needed.
 
 ## Binaries (all three smokes)
 

@@ -1,5 +1,6 @@
 {
   "log": "sprt_cap.stdout.txt",
+  "stdout_sha256": "bc75af24889cb8a4644d372a6e006bfe6b9afb6a0f9e6238f031b5db00b178fc",
   "purpose": "NaN / single-bin at cap — does NOT settle 3d; shows non-finite LLR → INVALID",
   "command_file": "sprt_cap.cmd.txt",
   "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
@@ -8,6 +9,7 @@
     "Nabla-A": "c3deee9880eb64dc",
     "Nabla-B": "c3deee9880eb64dc"
   },
+  "raw_evidence_note": "stdout is byte-exact raw fastchess output (restored to a87abd8); never overwrite",
   "epd": {
     "file": "sprt_cap.epd",
     "sha256": "1d50a90c2226e4812382982fbe9ac22dc6ef9981839e984b1da911449a0d8ddf",
