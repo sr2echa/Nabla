@@ -278,8 +278,50 @@ def flip_stats(
     }
 
 
-def main() -> None:
+def _resolve_output_paths(force_new_precheck_id: str | None) -> tuple[pathlib.Path, pathlib.Path]:
+    """Refuse to overwrite committed a2_result.json / a2_scan.csv unless forced to a new id."""
+    default_scan = OUT_DIR / "a2_scan.csv"
+    default_result = OUT_DIR / "a2_result.json"
+    if force_new_precheck_id:
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in force_new_precheck_id)
+        if not safe or safe != force_new_precheck_id:
+            raise SystemExit(
+                "--force-new-precheck-id must be alphanumeric/[-_] only "
+                f"(got {force_new_precheck_id!r})"
+            )
+        scan = OUT_DIR / f"a2_scan_{safe}.csv"
+        result = OUT_DIR / f"a2_result_{safe}.json"
+        if scan.exists() or result.exists():
+            raise SystemExit(
+                f"refusing to overwrite existing precheck id outputs: {scan.name}, {result.name}"
+            )
+        return scan, result
+    if default_scan.exists() or default_result.exists():
+        raise SystemExit(
+            "refusing to overwrite existing tools/benchmark/precheck/a2_result.json "
+            "or a2_scan.csv (Amendment A2: single pre-check). Pass "
+            "--force-new-precheck-id <id> to write distinct filenames."
+        )
+    return default_scan, default_result
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--force-new-precheck-id",
+        type=str,
+        default=None,
+        help=(
+            "write a2_scan_<id>.csv and a2_result_<id>.json instead of the "
+            "canonical filenames; required if those already exist"
+        ),
+    )
+    args = ap.parse_args(argv)
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    scan_path, result_path = _resolve_output_paths(args.force_new_precheck_id)
     t0 = time.time()
     knobs = [f"Param_{s}" for s in linear_knob_order()]
     print("LINEAR knob scan order (recorded BEFORE scanning):", flush=True)
@@ -317,8 +359,6 @@ def main() -> None:
         raise SystemExit("INVALID: reference param_hash drift vs nabla bench 0")
     print(f"determinism OK f=0 (n={det['n']})", flush=True)
 
-    scan_path = OUT_DIR / "a2_scan.csv"
-    result_path = OUT_DIR / "a2_result.json"
     steps = 0
     selected: dict[str, Any] | None = None
     rows: list[dict[str, Any]] = []
@@ -453,4 +493,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(None)

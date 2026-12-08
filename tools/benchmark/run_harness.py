@@ -46,6 +46,7 @@ from harness.registration import (  # noqa: E402
     registration_manifest,
     require_h5_ready,
 )
+from harness.a2_allowlist import require_a2_allowlisted_perturbation  # noqa: E402
 from harness.move_diff import measure_move_diff_frac  # noqa: E402
 from harness.recompute_h5_p90 import recommend_rounds  # noqa: E402
 from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml  # noqa: E402
@@ -318,10 +319,11 @@ def _write_sigma_invalid(reason: str, *, extra: dict | None = None) -> None:
 
 
 def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
-    """A-vs-A′: required --param + --perturb-milli with |Δ|=1 (audit §9.5/§9.7).
+    """A-vs-A′ (Amendment A2): --param/--perturb-milli must match a2_result.json.
 
-    Param choice is pending PL ruling on §9.5; this command still accepts
-    --param/--perturb-milli but requires --min-move-diff-frac with no default.
+    Only the committed A2 selection (knob, delta_milli, sign) is accepted — not
+    arbitrary Δ. Requires --min-move-diff-frac (no default). The move-diff gate
+    runs on the same 1,500 A2 pre-check positions (rev1 M1).
     """
     _ensure_nabla()
     if getattr(args, "min_move_diff_frac", None) is None:
@@ -329,15 +331,16 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
             "validate-ava-prime requires --min-move-diff-frac FLOAT (no default; PL sets threshold)"
         )
     catalog = discover_param_catalog(nabla_bin=NABLA, require_live_uci=True)
-    if abs(int(args.perturb_milli)) != 1:
-        raise SystemExit(
-            "validate-ava-prime requires --perturb-milli with absolute value 1 "
-            f"(got {args.perturb_milli})"
+    try:
+        a2_sel = require_a2_allowlisted_perturbation(
+            param=str(args.param),
+            perturb_milli=int(args.perturb_milli),
         )
-    sym = args.param if str(args.param).startswith("Param_") else f"Param_{args.param}"
-    if sym not in catalog:
-        raise SystemExit(f"unknown --param {args.param!r}; must be a Nabla Param_* name")
-    key = sym
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+    key = a2_sel["knob"]
+    if key not in catalog:
+        raise SystemExit(f"unknown --param {key!r}; must be a Nabla Param_* name")
     base_milli = catalog[key]["default"]
     prime_milli = base_milli + int(args.perturb_milli)
     validate_param_milli(key, prime_milli, catalog)
@@ -360,6 +363,8 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
             options_a=None,
             options_b={key: prime_milli},
             min_frac=float(args.min_move_diff_frac),
+            gate=True,
+            use_a2_precheck_set=True,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
@@ -416,7 +421,12 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
             "base_milli": base_milli,
             "prime_milli": prime_milli,
             "perturb_milli": int(args.perturb_milli),
-            "param_pending_pl_ruling": True,
+            "a2_allowlist": {
+                "knob": a2_sel["knob"],
+                "delta_milli": a2_sel["delta_milli"],
+                "sign": a2_sel["sign"],
+                "source": a2_sel["source"],
+            },
         },
         "book": SECOND_BOOK.name,
         "opening_start": AVA_PRIME_START,
@@ -758,19 +768,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--param",
         type=str,
         required=True,
-        help="Param_* name to perturb (pending PL §9.5 ruling; still required by CLI)",
+        help="Param_* name; must match a2_result.json selected.knob exactly (Amendment A2)",
     )
     sp.add_argument(
         "--perturb-milli",
         type=int,
         required=True,
-        help="signed milli delta with absolute value 1 (required; no default 0)",
+        help=(
+            "signed milli Δ; must match a2_result.json selected "
+            "(delta_milli, sign) exactly — not an arbitrary value"
+        ),
     )
     sp.add_argument(
         "--min-move-diff-frac",
         type=float,
         required=True,
-        help="required A′ gate: refuse if outside-slice bestmove-diff fraction is below this (no default; PL sets)",
+        help=(
+            "required A′ gate on the A2 1,500-position pre-check set "
+            "(48,001–49,500); refuse if bestmove-diff fraction is below this "
+            "(no default; A2 registers 0.02)"
+        ),
     )
     sp.add_argument(
         "--allow-fastchess-sha-mismatch",

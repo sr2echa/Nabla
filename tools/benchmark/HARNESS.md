@@ -1,6 +1,7 @@
 # Nabla benchmark judging harness (v1, A1-rev1)
 
-See [`docs/research/harness-registration.md`](../../docs/research/harness-registration.md).
+See [`docs/research/harness-registration.md`](../../docs/research/harness-registration.md)
+and [`docs/research/amendment-A2.md`](../../docs/research/amendment-A2.md).
 
 ## Commands
 
@@ -11,7 +12,7 @@ See [`docs/research/harness-registration.md`](../../docs/research/harness-regist
 | Shuffle books | `python3 tools/benchmark/run_harness.py shuffle-book --book all` (lock: `harness/book_shuffle.lock.json`; verifies expected SHA256; `.shuf` gitignored) |
 | FEN disjoint check | `python3 tools/benchmark/run_harness.py check-book-disjoint` |
 | Determinism | `python3 tools/benchmark/run_harness.py validate-determinism` |
-| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param <PENDING_PL_RULING> --perturb-milli ±1 --min-move-diff-frac <PL>` (A′ param pending PL §9.5 ruling; `--min-move-diff-frac` required, no default) |
+| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param Param_mu_n --perturb-milli 3 --min-move-diff-frac 0.02` (Amendment A2 allowlist only; gate on the same 1,500 pre-check positions) |
 | σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
 | Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/sigma_pg_L1.json` |
 | H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
@@ -29,8 +30,11 @@ and the SHA256 pinned in `hashes.lock.json` (default on for exploratory and A′
 too; only `validate-determinism` / unit inject may opt out).
 `--allow-fastchess-sha-mismatch` is allowed only for exploratory / A′ / smoke
 (recorded in the result); σ and H5 refuse it (exit 2).
-A-vs-A′ requires `--param`, `--perturb-milli` with `|Δ|=1`, and
-`--min-move-diff-frac` (gate). σ records the outside-slice move-diff fraction
+A-vs-A′ requires `--param` and `--perturb-milli` matching the committed
+`tools/benchmark/precheck/a2_result.json` selection exactly (not arbitrary Δ),
+and `--min-move-diff-frac` (A2: `0.02`) gated on the same 1,500 pre-check
+positions (48,001–49,500; `gate_role` labels it as a perturbation-active check,
+not an independent replication). σ records the outside-slice move-diff fraction
 but does **not** gate on it (PL 10:26); warns loudly if the fraction is 0.
 Usable σ also requires `σ_pg > 0` and ≥2 occupied pentanomial bins.
 

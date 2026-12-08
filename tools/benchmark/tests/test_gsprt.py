@@ -923,6 +923,57 @@ def test_sigma_forbids_allow_fastchess_sha_mismatch_flag() -> None:
         pass
 
 
+def test_a2_allowlist_accepts_selected_refuses_others() -> None:
+    """B1: only a2_result.json selected (Param_mu_n, Δ=3, +) is accepted."""
+    from harness.a2_allowlist import require_a2_allowlisted_perturbation
+
+    ok = require_a2_allowlisted_perturbation(param="Param_mu_n", perturb_milli=3)
+    assert ok["knob"] == "Param_mu_n"
+    assert ok["delta_milli"] == 3
+    assert ok["sign"] == 1
+
+    for param, milli in (
+        ("Param_mu_n", 1),
+        ("Param_mu_n", -1),
+        ("Param_mu_n", 2),
+        ("Param_mu_n", -3),
+        ("Param_chi", 3),
+        ("Param_chi", 1),
+        ("Param_mu_b", 3),
+    ):
+        try:
+            require_a2_allowlisted_perturbation(param=param, perturb_milli=milli)
+            raise AssertionError(f"expected refuse for {param} {milli}")
+        except RuntimeError as exc:
+            assert "allowlist" in str(exc).lower() or "refuse" in str(exc).lower()
+
+
+def test_a2_precheck_set_sha_and_gate_role() -> None:
+    """M1: A′ gate positions are the same 1,500 A2 pre-check FENs."""
+    from harness.a2_allowlist import A2_GATE_ROLE, A2_POS_LIST_SHA256, A2_POS_N
+    from harness.move_diff import load_a2_precheck_fens
+
+    fens, digest = load_a2_precheck_fens()
+    assert len(fens) == A2_POS_N == 1500
+    assert digest == A2_POS_LIST_SHA256
+    assert "not an independent replication" in A2_GATE_ROLE
+
+
+def test_a2_precheck_script_refuses_overwrite() -> None:
+    import importlib.util
+
+    path = ROOT / "tools" / "benchmark" / "precheck" / "run_a2_fliprate.py"
+    spec = importlib.util.spec_from_file_location("run_a2_fliprate", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        mod._resolve_output_paths(None)
+        raise AssertionError("expected refuse overwrite of canonical a2 outputs")
+    except SystemExit as exc:
+        assert "overwrite" in str(exc).lower()
+
+
 def test_live_uci_required_for_judging() -> None:
     from harness.tuned import discover_param_catalog
 

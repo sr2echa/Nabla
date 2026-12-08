@@ -1,0 +1,45 @@
+{
+  "purpose": "A2 m2 evidence rerun (no re-selection); reference + mu_n 41/42/43",
+  "position_list_sha256": "b96398729e2b94fddf771eac7f85d29f81a00cc6bd375c7dea169b6567d17687",
+  "position_n": 1500,
+  "flip_counts": {
+    "41": 12,
+    "42": 26,
+    "43": 35
+  },
+  "expected_flip_counts": {
+    "41": 12,
+    "42": 26,
+    "43": 35
+  },
+  "flip_counts_match_precheck": true,
+  "reference_param_hash": "c3deee9880eb64dc",
+  "candidate_param_hashes": {
+    "41": "aed32d476530d8d9",
+    "42": "9fa20488a535965c",
+    "43": "f4470db3bc5af91b"
+  },
+  "budget_exhausted_all_zero": true,
+  "binary_sha256": "b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398",
+  "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+  "toolchain": {
+    "rustc_version": "1.100.1",
+    "rustc_host": "x86_64-unknown-linux-gnu",
+    "rustc_vv": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
+    "target": "x86_64-unknown-linux-gnu",
+    "profile": "release",
+    "RUSTFLAGS": "",
+    "note": "Evaluator build SHA 355ead0b\u2026 differs from this binary b232d7fe\u2026; behaviour identical on A2 flips"
+  },
+  "harness_commit_at_evidence": "5c791b59ec3bfb881f0aba351a9f0709cf4f7c24",
+  "files": [
+    "mu_n_41.bestmoves.jsonl",
+    "mu_n_41.stdout.log",
+    "mu_n_42.bestmoves.jsonl",
+    "mu_n_42.stdout.log",
+    "mu_n_43.bestmoves.jsonl",
+    "mu_n_43.stdout.log",
+    "ref.bestmoves.jsonl",
+    "ref.stdout.log"
+  ]
+}
