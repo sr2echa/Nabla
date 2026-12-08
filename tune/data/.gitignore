@@ -1,0 +1,5 @@
+# Full EPDs are large; only manifest.json and sample_20k.epd are committed.
+*.epd
+!sample_20k.epd
+candidates.raw.epd
+manifest_partial.json
