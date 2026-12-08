@@ -54,6 +54,9 @@ struct Engine {
     cfg: SearchConfig,
     multipv: usize,
     overhead_ms: u64,
+    /// When true, each `go` emits a read-only `info string nabla_telemetry …`
+    /// line after the decision. It does not change move choice (harness gate).
+    telemetry: bool,
     pending: Option<String>,
 }
 
@@ -67,6 +70,7 @@ impl Engine {
             cfg: SearchConfig::default(),
             multipv: 1,
             overhead_ms: DEFAULT_OVERHEAD_MS,
+            telemetry: false,
             pending: None,
         }
     }
@@ -116,6 +120,7 @@ impl Engine {
         println!(
             "option name Move Overhead type spin default {DEFAULT_OVERHEAD_MS} min 0 max 5000"
         );
+        println!("option name Telemetry type check default false");
         for t in Term::ALL {
             println!("option name Ablate_{} type check default false", t.name());
         }
@@ -165,6 +170,17 @@ impl Engine {
                 self.overhead_ms = v as u64;
                 true
             }
+            ("telemetry", _) => match value.as_str() {
+                "true" => {
+                    self.telemetry = true;
+                    true
+                }
+                "false" => {
+                    self.telemetry = false;
+                    true
+                }
+                _ => false,
+            },
             ("uci_limitstrength" | "uci_elo", _) => {
                 println!("info string strength limiting needs a calibration table (Milestone 5)");
                 true
@@ -256,6 +272,18 @@ impl Engine {
         let decision = decide(&self.pos, &self.history, &self.params, &cfg);
         let ms = start.elapsed().as_millis() as u64;
         report(&decision, cfg.level, self.multipv, ms, cfg.temperature);
+        if self.telemetry {
+            // Read-only harness telemetry (nodes/evals/ply/level/param_hash).
+            // Emitted after the decision; does not feed back into selection.
+            println!(
+                "info string nabla_telemetry level={} param_hash={} evaluations={} nodes={} seldepth={}",
+                cfg.level.index(),
+                self.params.hash_hex(),
+                decision.evaluations,
+                decision.nodes,
+                decision.seldepth.max(1),
+            );
+        }
         if decision.budget_exhausted {
             println!("info string node budget reached: some root moves kept their Level 0 score");
         }

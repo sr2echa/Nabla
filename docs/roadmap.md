@@ -45,4 +45,6 @@ once the field API of M2 is stable.
 
 1. The remaining lab layers: flux lines, king gauge, pawn cones, confinement.
 2. Texel / SPSA tuning (`M4`) and anchored gauntlet validation.
-3. Full protocol run and calibration (`M5`, `M7`).
+3. Full protocol run and calibration (`M5`, `M7`), using the judging harness in
+   [`tools/benchmark/HARNESS.md`](../tools/benchmark/HARNESS.md) (pentanomial
+   GSPRT, search-envelope gate, Linux provisioning).

@@ -8,3 +8,8 @@
 /tools/bench-bin
 /tools/baselines/target
 /benchmarks/raw
+/benchmarks/harness/artifacts/
+/benchmarks/harness/**/*.pgn
+/benchmarks/harness/**/*.pgn.zst
+/benchmarks/harness/**/*.log
+/benchmarks/harness/**/*.stdout.txt

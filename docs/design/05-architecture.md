@@ -99,6 +99,7 @@ reply is `bestmove 0000`.
 | --- | --- | --- |
 | `Param_<symbol>` | Integer-scaled ($`\times 1000`$) override of any coefficient in 02 §9, for SPSA. | Implemented |
 | `Ablate_<term>` | `true` disables one energy term (`mat`, `flux`, `terr`, `ex`, `king`, `trop`, `pawn`, `conf`, `tempo`). | Implemented |
+| `Telemetry` | When `true`, each `go` emits a read-only `info string nabla_telemetry …` line with level, parameter hash, evaluations, nodes, and seldepth. Does not change move choice. | Implemented (harness gate) |
 | `ParamsFile` | Load a complete parameter set from TOML. | Milestone 4 |
 | `ResearchDepth` | Enables the AB-*d* research control (03 §4.5). | Milestone 7 |
 

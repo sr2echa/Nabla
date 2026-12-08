@@ -1,0 +1,26 @@
+{
+  "notes": {
+    "lc0": "v0.32.1 has no Linux release binary. Source build on this VM failed: no BLAS/OpenCL/CUDA backend available (libopenblas-dev not in apt; meson requires a NN backend). Maia net SHA256s are still locked; Maia match controls need a host with OpenBLAS or DNNL.",
+    "fastchess_tag": "Upstream publishes 1.8.3 as tag v1.8.3-alpha.",
+    "ordo": "Installed from release asset ordo-linux64 (not the Windows zip)."
+  },
+  "sha256": {
+    "8moves_v3.pgn": "5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e",
+    "bk.epd": "f64f317999b69b886c9c1ea2d1cef88bd5dae9df2c7c8f2430402d4a58cc85b8",
+    "fastchess": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+    "maia-1100.pb.gz": "e1cf1cd0c96b8a4fa6a275f4b9fd54ed1ffebf9fe44641b9fceded310e9619c4",
+    "maia-1500.pb.gz": "35ab6f20421d59e1df3b17c5a5016947af4c6761368ef84044a9a9c7619a9a00",
+    "maia-1900.pb.gz": "e2f565f42d7cd9f122557e6dc4eb84e5bbaedceda1d404dc485d3611c7c97a12",
+    "noob_3moves.epd": "2011193b4854e9a8cfdc05312ca2dbaffa6ceae3abbdee20e2ead2a18a603347",
+    "ordo": "b632a50499534c543591608e571a8f997420186311bfc2122986ae4ce9b02c2b",
+    "stockfish": "0f83d24cc46d2c66c60f16001af5444873bc112b7d028594513426894c12da19",
+    "wacnew.epd": "9bfb7b42cf5bbc7f3d60ff767ca3be460e0ae4d9110ef9a71ddf0bd7071d4d46"
+  },
+  "versions": {
+    "fastchess": "1.8.3-alpha (upstream tag for 1.8.3)",
+    "lc0": "0.32.1 (built from tagged source, Eigen backend)",
+    "maia_nets": "CSSLab/maia-chess master weights (1100/1500/1900)",
+    "ordo": "1.0 (ordo-linux64 release asset)",
+    "stockfish": "19 (sf_19 / linux-x86-64-universal)"
+  }
+}
