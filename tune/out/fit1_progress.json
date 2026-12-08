@@ -1,0 +1,17 @@
+{
+  "candidate": "rho_1e-4",
+  "rho": 0.0001,
+  "note": "mid-run progress; candidate not selected",
+  "iter": 25,
+  "wall_s": 225.28,
+  "cpu_s": 843.7,
+  "s_per_iter_at_1_5_25": {
+    "1": 9.052,
+    "5": 9.058,
+    "25": 9.011
+  },
+  "val_loss": 0.17468884,
+  "train_loss": 0.1738985,
+  "nproc": 4,
+  "fit_pid": 3474
+}
