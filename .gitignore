@@ -13,3 +13,5 @@
 /benchmarks/harness/**/*.pgn.zst
 /benchmarks/harness/**/*.log
 /benchmarks/harness/**/*.stdout.txt
+__pycache__/
+*.pyc
