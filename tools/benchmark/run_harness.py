@@ -16,7 +16,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
-from harness.book import generate_locked_shuffles  # noqa: E402
+from harness.book import generate_locked_shuffles, load_shuffle_lock  # noqa: E402
 from harness.config import (  # noqa: E402
     AVA_PRIME_BASE_MILLI,
     AVA_PRIME_PARAM,
@@ -36,9 +36,12 @@ from harness.registration import (  # noqa: E402
     AVA_PRIME_MAX_ROUNDS,
     AVA_PRIME_START,
     BOOK_8MOVES_N,
+    BOOK_8MOVES_SHUF_SHA256,
+    EXPLORATORY_NELO,
     EXPLORATORY_NELO_ROUNDS,
     EXPLORATORY_NELO_START,
     H5_SPRT,
+    SIGMA_PG,
     SIGMA_ROUNDS,
     SIGMA_START,
     registration_manifest,
@@ -46,6 +49,7 @@ from harness.registration import (  # noqa: E402
 )
 from harness.recompute_h5_p90 import recommend_rounds  # noqa: E402
 from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml  # noqa: E402
+from harness.tuned import load_tuned_param_options  # noqa: E402
 
 
 def _param_hash() -> str:
@@ -54,6 +58,15 @@ def _param_hash() -> str:
         if line.startswith("Parameter hash"):
             return line.split(":")[-1].strip()
     raise RuntimeError("param hash not found")
+
+
+def _harness_commit_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
 
 
 def _ensure_nabla() -> None:
@@ -262,17 +275,21 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
 
 
 def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
-    """σ_pg@T=0 L1 on openings 34201–34700. PL triggers this after Evaluator sign-off."""
+    """σ_pg@T=0 L1: baseline vs REQUIRED tuned build; openings 34201–34700.
+
+    PL triggers after Evaluator sign-off. No --perturb-milli stand-in.
+    """
+    if getattr(args, "tuned", None) is None:
+        raise SystemExit("measure-sigma-pg requires --tuned PATH (no default)")
+    tuned_opts = load_tuned_param_options(args.tuned)
     _ensure_nabla()
     _ensure_shuffles()
-    ph = _param_hash()
-    lvl = args.level
-    a = nabla_engine(f"Nabla-L{lvl}-A", lvl)
-    b = nabla_engine(
-        f"Nabla-L{lvl}-B",
-        lvl,
-        extra_options={f"Param_{AVA_PRIME_PARAM}": args.perturb_milli},
-    )
+    ph_baseline = _param_hash()
+    lvl = int(args.level)  # A1.3 default Level 1
+    if lvl != 1:
+        print(f"warning: A1.3 specifies Level 1 for σ_pg; got Level {lvl}", file=sys.stderr)
+    a = nabla_engine(f"Nabla-L{lvl}-baseline", lvl)
+    b = nabla_engine(f"Nabla-L{lvl}-tuned", lvl, extra_options=tuned_opts)
     r = run_match(
         tag=f"sigma_pg_L{lvl}",
         eng_a=a,
@@ -286,39 +303,80 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         alpha=0.05,
         beta=0.05,
         elo_model="normalized",
-        label="exploratory_sigma_pg",
+        label="sigma_pg",
         opening_order="sequential",
         opening_start_1based=SIGMA_START,
         slice_end=BOOK_8MOVES_N,
         confirmatory=False,
-        expected_param_hash=ph,
-        do_replay=False,
+        expected_param_hash=ph_baseline,
+        do_replay=True,
+        replay_min_positions=1000,
         nodes_only=True,
+        nodes=PRIMARY_NODES,
     )
+    if not r.get("usable", True):
+        raise SystemExit("sigma run unusable (structural/post-run fail)")
     ptnml = r["gsprt"]["ptnml"]
-    require_min_pairs(ptnml, 500)
+    require_min_pairs(ptnml, int(SIGMA_PG["min_pairs"]))
     stats = sigma_pg_from_ptnml(ptnml)
-    stats["opening_start_1based"] = SIGMA_START
-    stats["rounds"] = SIGMA_ROUNDS
-    stats["h5_p90_recommendation"] = recommend_rounds(stats["sigma_pg"])
+    lock = load_shuffle_lock()["books"]["8moves_v3"]
+    stats.update(
+        {
+            "usable": True,
+            "stand_in": False,
+            "not_for_N": False,
+            "temperature": 0,
+            "level": lvl,
+            "nodes_only": True,
+            "nodes": PRIMARY_NODES,
+            "opening_start_1based": SIGMA_START,
+            "rounds": SIGMA_ROUNDS,
+            "slice_end": BOOK_8MOVES_N,
+            "slice": {
+                "book": "8moves_v3.pgn.shuf",
+                "start_1based": SIGMA_START,
+                "rounds": SIGMA_ROUNDS,
+                "end_1based": BOOK_8MOVES_N,
+            },
+            "book_shuffled_sha256": r["book_sha256"],
+            "book_shuffled_sha256_locked": lock["shuffled_sha256"],
+            "book_shuffled_sha256_expected": BOOK_8MOVES_SHUF_SHA256,
+            "binary_sha256": r["binary_sha256"],
+            "harness_commit_sha": _harness_commit_sha(),
+            "tuned_path": str(args.tuned),
+            "param_hash_baseline": ph_baseline,
+            "param_hash_by_engine": r.get("param_hash_by_engine"),
+            "h5_p90_recommendation": recommend_rounds(stats["sigma_pg"]),
+        }
+    )
     print(json.dumps(stats, indent=2))
-    (RES_DIR / f"sigma_pg_L{lvl}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    (RES_DIR / f"sigma_pg_L{lvl}.json").write_text(
+        json.dumps(stats, indent=2), encoding="utf-8"
+    )
 
 
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
     sigma = args.sigma_pg
     if args.from_json:
         data = json.loads(args.from_json.read_text(encoding="utf-8"))
+        if data.get("stand_in") or data.get("not_for_N"):
+            raise SystemExit("refusing stand-in / not_for_N sigma JSON for N planning")
         sigma = float(data["sigma_pg"])
     if sigma is None:
         raise SystemExit("pass --sigma-pg or --from-json")
     out = recommend_rounds(sigma, args.current_rounds)
     print(json.dumps(out, indent=2))
+    if out.get("stop_and_report_to_pl"):
+        raise SystemExit(3)
     if out["must_raise"]:
         raise SystemExit(2)
 
 
 def cmd_run_h5(args: argparse.Namespace) -> None:
+    if getattr(args, "tuned", None) is None:
+        raise SystemExit("run-h5 requires --tuned PATH (no default)")
+    tuned_opts = load_tuned_param_options(args.tuned)
     build = require_h5_ready()
     _ensure_nabla()
     _ensure_shuffles()
@@ -326,7 +384,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
     k = int(build.get("game_screened_builds_k") or 1)
     rounds = h["rounds"] if not args.rounds else args.rounds
     a = nabla_engine("Nabla-baseline-L1", 1)
-    b = nabla_engine("Nabla-tuned-L1", 1)
+    b = nabla_engine("Nabla-tuned-L1", 1, extra_options=tuned_opts)
     r = run_match(
         tag="h5_confirmatory",
         eng_a=a,
@@ -348,11 +406,58 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         expected_param_hash=build["param_hash"],
         nodes=h["nodes"],
         do_replay=True,
+        replay_min_positions=1000,
         enforce_h5_cap=True,
         game_screened_builds_k=k,
         nodes_only=True,
     )
-    print(json.dumps({"gsprt": r["gsprt"], "structural": r["structural"]["passed"]}, indent=2))
+    print(
+        json.dumps(
+            {
+                "usable": r.get("usable"),
+                "gsprt": r["gsprt"],
+                "structural": r["structural"]["passed"],
+                "tuned_path": str(args.tuned),
+                "harness_commit_sha": _harness_commit_sha(),
+            },
+            indent=2,
+        )
+    )
+
+
+def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
+    """Exploratory nElo [0,5] α=β=0.05 on noob shuffled start=20001 rounds=28000."""
+    _ensure_nabla()
+    _ensure_shuffles()
+    ph = _param_hash()
+    e = EXPLORATORY_NELO
+    lvl = int(args.level)
+    rounds = int(args.rounds) if args.rounds else int(e["rounds"])
+    a = nabla_engine(f"Nabla-L{lvl}-A", lvl)
+    b = nabla_engine(f"Nabla-L{lvl}-B", lvl)
+    r = run_match(
+        tag=f"exploratory_nelo_L{lvl}",
+        eng_a=a,
+        eng_b=b,
+        level=lvl,
+        book=BOOK_NOOB_SHUF,
+        seed=BASE_SEED + 700 + lvl,
+        rounds=rounds,
+        elo0=float(e["elo0"]),
+        elo1=float(e["elo1"]),
+        alpha=float(e["alpha"]),
+        beta=float(e["beta"]),
+        elo_model=e["elo_model"],
+        label="exploratory_nelo",
+        opening_order="sequential",
+        opening_start_1based=EXPLORATORY_NELO_START,
+        slice_end=EXPLORATORY_NELO_START + EXPLORATORY_NELO_ROUNDS - 1,
+        confirmatory=False,
+        expected_param_hash=ph,
+        do_replay=True,
+        nodes_only=True,
+    )
+    print(json.dumps({"usable": r.get("usable"), "gsprt": r["gsprt"]}, indent=2))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -388,9 +493,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--perturb-milli", type=int, default=0)
     sp.set_defaults(func=cmd_validate_ava_prime)
 
-    sp = sub.add_parser("measure-sigma-pg")
-    sp.add_argument("--level", type=int, default=1)
-    sp.add_argument("--perturb-milli", type=int, default=0)
+    sp = sub.add_parser(
+        "measure-sigma-pg",
+        help="σ_pg at T=0 Level 1: baseline vs REQUIRED --tuned (A1.3)",
+    )
+    sp.add_argument("--level", type=int, default=1, help="A1.3 default Level 1")
+    sp.add_argument(
+        "--tuned",
+        type=pathlib.Path,
+        required=True,
+        help="path to tuned.uci or params JSON (REQUIRED; no default, no perturb)",
+    )
     sp.set_defaults(func=cmd_measure_sigma_pg)
 
     sp = sub.add_parser("recompute-h5-p90")
@@ -399,9 +512,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--current-rounds", type=int, default=None)
     sp.set_defaults(func=cmd_recompute_h5_p90)
 
-    sp = sub.add_parser("run-h5")
+    sp = sub.add_parser("run-h5", help="H5 confirmatory SPRT; requires --tuned")
     sp.add_argument("--rounds", type=int, default=None)
+    sp.add_argument(
+        "--tuned",
+        type=pathlib.Path,
+        required=True,
+        help="path to tuned.uci or params JSON (REQUIRED; no default)",
+    )
     sp.set_defaults(func=cmd_run_h5)
+
+    sp = sub.add_parser(
+        "run-exploratory-nelo",
+        help="exploratory nElo [0,5] α=β=0.05 on noob start=20001 rounds=28000",
+    )
+    sp.add_argument("--level", type=int, default=1)
+    sp.add_argument("--rounds", type=int, default=None)
+    sp.set_defaults(func=cmd_run_exploratory_nelo)
     return p
 
 

@@ -16,10 +16,55 @@ nodes=1000000000
 
 - Binding search limit is `go nodes`. Clock-only at `10+0.1` soft-caps L2 at
   **27 160** nodes (integer division) — never use that for judging.
-- **Post-run validator:** any **time forfeit** OR any **L2→L1 demotion**
-  (telemetry `level=1` when Level was 2) ⇒ run **invalid**, exit non-zero,
-  report count + opening indices. Rerun from opening 1 nodes-only.
+- **Post-run / structural abort (every mode including sigma):** any **time
+  forfeit**, **L2→L1 demotion**, **budget_exhausted>0**, **seldepth beyond
+  Level limit**, or **missing telemetry** ⇒ run **invalid**, exit non-zero,
+  do not write a usable N result. Rerun from opening 1 nodes-only.
+- Replay audit for sigma and H5: ≥1 000 positions, `go nodes 1e9`, all
+  `budget_exhausted==false`.
 - The former 0.5% void-pair stop rule is **removed**.
+
+## A1.1 — H5 confirmatory SPRT
+
+| Field | Value |
+| --- | --- |
+| Model | logistic Elo |
+| Bounds | `[0, 10]` |
+| α | `0.00625` (= `ALPHA_I` = `0.05/8`; then `/k` if `k>1` builds screened) |
+| β | `0.05` |
+| Level | 1 |
+| Temperature | 0 |
+| Track | nodes-only `nodes=1e9` |
+| Book slice | `8moves_v3.pgn.shuf` `start=1`, `N≤34200` |
+| Truncation | undecided @ 20 000 rounds → **INCONCLUSIVE**; 98.75% CI info-only |
+| Tuned build | **required** CLI `--tuned` (path to `tuned.uci` / params JSON); no default |
+
+## A1.3 — σ_pg
+
+- Measure at **Temperature=0**, **Level 1**, nodes-only, on the once-shuffled
+  8moves book: `start=34201`, `rounds=500` (openings **34 201–34 700** are
+  excluded from H5 by index).
+- Require **≥500** pairs.
+- Engines: **baseline vs REQUIRED tuned** (`--tuned`); no `--perturb-milli`
+  stand-in.
+- Record in the sigma JSON: both builds' `param_hash`, binary SHA256, harness
+  commit SHA, book shuffled SHA, slice.
+- After σ_pg: raise H5 `-rounds` to `ceil(p90/2)` **only upward**, up to
+  **34 200**. If `ceil(p90/2) > 34200`, **stop and report to Project Lead**.
+
+## A1.6 — Multiplicity
+
+Bonferroni over the **8-hypothesis** confirmatory family (H1–H7, H9):
+
+```text
+ALPHA_I = 0.05 / 8 = 0.00625
+```
+
+- Each sequential/TOST test (**H2, H3, H5, H7**) uses `α_i = ALPHA_I`
+  (then `α_i := α_i / k` if `k>1` game-screened builds).
+- **H2** is **one** intersection test across Levels 0 and 1 (single family slot).
+- **A-vs-A′** is a diagnostic **outside** the confirmatory family.
+- Do **not** use a `/4` “sequential family” alpha.
 
 ## H5 build selection (A1-rev1)
 
@@ -30,8 +75,10 @@ nodes=1000000000
   else choose the **lower** loss.
 - Any **T-a / T-b / T-c / T-sat** trip in fit 1 (either ρ) or fit 2 **blocks H5**
   until Project Lead names a build by amendment. **T-edge alone does not block.**
+- `f1_or_tsat_trip_blocks_h5` **defaults true**; H5 stays blocked unless
+  `pl_clearance_amendment` records Project Lead clearance.
 - Record `game_screened_builds_k`; if `k>1`, each confirmatory `α_i := α_i/k`.
-- Fill `commit` + `param_hash` before the first H5 game.
+- Fill `commit` + `param_hash` + `tuned_uci_path` before the first H5 game.
 
 ## Opening partition (1-based `start=`)
 
@@ -39,6 +86,8 @@ Shuffle each source **once** with a recorded seed; **never edit** shuffled files
 Seeds and expected shuffled digests live in
 [`tools/benchmark/harness/book_shuffle.lock.json`](../../tools/benchmark/harness/book_shuffle.lock.json);
 regeneration must reproduce those SHA256s. Do **not** commit `.shuf` files.
+The lock assumes **text-mode** reads (universal newlines) and LF writes: a CRLF
+source still yields the locked LF shuffled digest.
 
 | Book | SHA256 (source) | Shuffle seed | SHA256 (shuffled) | Use | `start` | rounds |
 | --- | --- | ---: | --- | --- | ---: | ---: |
@@ -64,4 +113,7 @@ only** (not a pass rule). Expected games ~8–40k.
 | --- | --- |
 | Determinism | All pairs in middle (½) pentanomial bin |
 | A-vs-A′ | Diagnostic outside confirmatory family; ≥2 occupied bins, σ_pg>0, finite LLR |
-| σ_pg | PL triggers after Evaluator sign-off (`measure-sigma-pg`) |
+| σ_pg | PL triggers after Evaluator sign-off (`measure-sigma-pg --tuned …`) |
+
+Committed `sigma_pg_L0.json` / A-vs-A′ outputs that used perturb stand-ins are
+marked `stand_in: true`, `not_for_N: true` and must not feed N planning.

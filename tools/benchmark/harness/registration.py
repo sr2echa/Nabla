@@ -22,16 +22,22 @@ AMENDMENT_A1 = {
 }
 
 # ---------------------------------------------------------------------------
-# Multiplicity
+# Multiplicity (A1-rev1 A1.6)
 # ---------------------------------------------------------------------------
+# Bonferroni over the 8-hypothesis confirmatory family (H1–H7, H9).
+# Each sequential/TOST test uses α_i = 0.05/8. H2 is one intersection test
+# across Levels 0 and 1 (not two family slots). A-vs-A′ is diagnostic and
+# outside the family. If k>1 builds are game-screened, α_i := α_i / k.
 
-SEQUENTIAL_TOST_FAMILY = ("H2", "H3", "H5", "H7")
-SEQUENTIAL_FAMILY_SIZE = 4
-FAMILY_ALPHA = 0.05
-CONFIRMATORY_SPRT_ALPHA = FAMILY_ALPHA / SEQUENTIAL_FAMILY_SIZE
-H5_PROTOCOL_ALPHA = 0.05 / 8  # 0.00625
+CONFIRMATORY_FAMILY = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H9")
+CONFIRMATORY_FAMILY_SIZE = 8
+FAMILYWISE_ALPHA = 0.05
+ALPHA_I = FAMILYWISE_ALPHA / CONFIRMATORY_FAMILY_SIZE  # 0.00625
 CONFIRMATORY_BETA = 0.05
+SEQUENTIAL_TOST_FAMILY = ("H2", "H3", "H5", "H7")  # each uses ALPHA_I
 FIXED_N_CI_HYPOTHESES = ("H1", "H4", "H6", "H9")
+# Back-compat alias used by older call sites / docs references.
+H5_PROTOCOL_ALPHA = ALPHA_I
 
 # Clock-only soft budget at 10+0.1 (integer division): 27_160 nodes.
 CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1 = 27_160
@@ -124,18 +130,27 @@ def load_h5_build() -> dict[str, Any]:
 
 
 def h5_build_ready(data: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """S-4: ``f1_or_tsat_trip_blocks_h5`` defaults True; block unless PL clearance."""
     d = data if data is not None else load_h5_build()
-    if d.get("f1_or_tsat_trip_blocks_h5"):
-        return False, (
-            "H5 blocked: an F1/T-sat trip occurred in a candidate fit — "
-            "Project Lead must name a build by amendment"
-        )
+    blocks = d.get("f1_or_tsat_trip_blocks_h5")
+    if blocks is None:
+        blocks = True  # A1-rev1 / Evaluator S-4 default
+    if blocks:
+        clearance = (d.get("pl_clearance_amendment") or "").strip()
+        if not clearance or clearance.upper() == "PLACEHOLDER":
+            return False, (
+                "H5 blocked: f1_or_tsat_trip_blocks_h5 (default true) — "
+                "record pl_clearance_amendment naming the Project Lead clearance"
+            )
     commit = (d.get("commit") or "").strip()
     ph = (d.get("param_hash") or "").strip()
     if not commit or commit.upper() == "PLACEHOLDER":
         return False, "H5 commit placeholder empty — fill tools/benchmark/harness/h5_build.json"
     if not ph or ph.upper() == "PLACEHOLDER":
         return False, "H5 param_hash placeholder empty — fill tools/benchmark/harness/h5_build.json"
+    tuned = (d.get("tuned_uci_path") or "").strip()
+    if not tuned or tuned.upper() == "PLACEHOLDER":
+        return False, "H5 tuned_uci_path placeholder empty — required tuned build path"
     rule = (d.get("selection_rule") or "").strip()
     if not rule or rule.upper() == "PLACEHOLDER":
         return False, "H5 selection_rule empty"
@@ -178,15 +193,62 @@ H5_BUILD_SELECTION = {
     "alpha_if_game_screened": "each confirmatory alpha_i := alpha_i / k",
 }
 
+_POST_RUN_VALIDATOR = {
+    "time_forfeit": "any => run invalid",
+    "l2_to_l1_demotion": "any => run invalid",
+    "on_invalid": (
+        "exit non-zero; report count + opening indices; for confirmatory "
+        "rerun from opening 1 nodes-only (no tc)"
+    ),
+}
+
+# A1.1 / A1.6: sequential SPRT / TOST share ALPHA_I.
+H2_SPRT = {
+    "label": "confirmatory",
+    "hypothesis": "H2",
+    "amendment": AMENDMENT_A1,
+    "elo_model": "logistic",
+    "elo0": 0.0,
+    "elo1": 10.0,
+    "alpha": ALPHA_I,
+    "beta": CONFIRMATORY_BETA,
+    "levels": (0, 1),
+    "intersection": True,
+    "note": "One intersection test across L0 and L1 (single family slot).",
+    "temperature": 0,
+    "track": "primary_nodes",
+    "tc": None,
+    "nodes": 1_000_000_000,
+    "post_run_validator": _POST_RUN_VALIDATOR,
+}
+
+H3_SPRT = {
+    "label": "confirmatory",
+    "hypothesis": "H3",
+    "amendment": AMENDMENT_A1,
+    "elo_model": "logistic",
+    "elo0": 0.0,
+    "elo1": 10.0,
+    "alpha": ALPHA_I,
+    "beta": CONFIRMATORY_BETA,
+    "level": 0,
+    "temperature": 0,
+    "track": "primary_nodes",
+    "tc": None,
+    "nodes": 1_000_000_000,
+    "post_run_validator": _POST_RUN_VALIDATOR,
+}
+
 H5_SPRT = {
     "label": "confirmatory",
     "hypothesis": "H5",
     "amendment": AMENDMENT_A1,
     "protocol_ref": "docs/research/hypotheses-and-protocol.md L140-144",
+    "a1_clause": "A1.1",
     "elo_model": "logistic",
     "elo0": 0.0,
     "elo1": 10.0,
-    "alpha": H5_PROTOCOL_ALPHA,
+    "alpha": ALPHA_I,
     "beta": CONFIRMATORY_BETA,
     "level": 1,
     "temperature": 0,
@@ -213,14 +275,48 @@ H5_SPRT = {
         ),
         "expected_games_band": "8k–40k",
     },
-    "post_run_validator": {
-        "time_forfeit": "any => run invalid",
-        "l2_to_l1_demotion": "any => run invalid",
-        "on_invalid": (
-            "exit non-zero; report count + opening indices; for confirmatory "
-            "rerun from opening 1 nodes-only (no tc)"
-        ),
-    },
+    "post_run_validator": _POST_RUN_VALIDATOR,
+}
+
+H7_TOST = {
+    "label": "confirmatory",
+    "hypothesis": "H7",
+    "amendment": AMENDMENT_A1,
+    "test": "TOST",
+    "elo_model": "logistic",
+    "margin_elo": 15.0,
+    "alpha": ALPHA_I,
+    "ci_level": 1.0 - 2.0 * ALPHA_I,  # 98.75%
+    "temperature": 0,
+    "track": "primary_nodes",
+    "tc": None,
+    "nodes": 1_000_000_000,
+    "post_run_validator": _POST_RUN_VALIDATOR,
+}
+
+# Every sequential/TOST confirmatory test → ALPHA_I (then /k if screened).
+CONFIRMATORY_SEQUENTIAL_TOST = {
+    "H2": H2_SPRT,
+    "H3": H3_SPRT,
+    "H5": H5_SPRT,
+    "H7": H7_TOST,
+}
+
+# A1.3: σ_pg measurement preconditions (PL-triggered; not auto-run).
+SIGMA_PG = {
+    "a1_clause": "A1.3",
+    "min_pairs": 500,
+    "temperature": 0,
+    "book": "8moves_v3.pgn.shuf",
+    "opening_start": SIGMA_START,
+    "rounds": SIGMA_ROUNDS,
+    "slice_end": BOOK_8MOVES_N,
+    "excluded_from_h5_by_index": "openings 34201–34700",
+    "h5_rounds_rule": (
+        "After σ_pg, raise H5 -rounds to ceil(p90/2) only upward, capped at "
+        f"{H5_MAX_ROUNDS}. If ceil(p90/2) > {H5_MAX_ROUNDS}, stop and report "
+        "to Project Lead (do not invade the σ_pg slice)."
+    ),
 }
 
 EXPLORATORY_NELO = {
@@ -273,16 +369,24 @@ def registration_manifest() -> dict[str, Any]:
         "registered_at": "2026-12-08",
         "amendment_a1": AMENDMENT_A1,
         "multiplicity": {
-            "method": "Bonferroni (not Holm)",
+            "a1_clause": "A1.6",
+            "method": "Bonferroni over 8-hypothesis family (not Holm; not /4)",
+            "confirmatory_family": list(CONFIRMATORY_FAMILY),
+            "confirmatory_family_size": CONFIRMATORY_FAMILY_SIZE,
+            "familywise_alpha": FAMILYWISE_ALPHA,
+            "alpha_i": ALPHA_I,
             "sequential_tost_family": list(SEQUENTIAL_TOST_FAMILY),
-            "h2_rule": "intersection across Levels 0 and 1",
-            "sequential_family_size": SEQUENTIAL_FAMILY_SIZE,
-            "h5_protocol_alpha": H5_PROTOCOL_ALPHA,
-            "h5_alpha_effective": confirmatory_alpha(H5_PROTOCOL_ALPHA, k),
+            "h2_rule": "one intersection test across Levels 0 and 1",
+            "ava_prime": "diagnostic outside confirmatory family",
+            "h5_alpha_effective": confirmatory_alpha(ALPHA_I, k),
             "game_screened_builds_k": k,
             "fixed_n_ci_hypotheses": list(FIXED_N_CI_HYPOTHESES),
         },
+        "h2": H2_SPRT,
+        "h3": H3_SPRT,
         "h5": H5_SPRT,
+        "h7": H7_TOST,
+        "sigma_pg": SIGMA_PG,
         "h5_build": h5,
         "h5_build_ready": ready,
         "h5_build_status": msg,

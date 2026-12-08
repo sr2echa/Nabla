@@ -60,5 +60,8 @@
     "l2_to_l1_demotion_count": 0,
     "l2_to_l1_demotions_sample": [],
     "invalid_reason": null
-  }
+  },
+  "stand_in": true,
+  "not_for_N": true,
+  "stand_in_note": "Tooling stand-in from pre-S-1 perturb path; not a baseline-vs-tuned \u03c3_pg/A\u2032 result. Do not use for N planning."
 }

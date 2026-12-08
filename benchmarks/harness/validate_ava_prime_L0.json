@@ -183,5 +183,8 @@
     "nodes": 1000000000,
     "level": 0
   },
-  "llr_log": "/agent/repos/Nabla/benchmarks/harness/artifacts/ava_prime_L0/ava_prime_L0.llr.jsonl"
+  "llr_log": "/agent/repos/Nabla/benchmarks/harness/artifacts/ava_prime_L0/ava_prime_L0.llr.jsonl",
+  "stand_in": true,
+  "not_for_N": true,
+  "stand_in_note": "Tooling stand-in from pre-S-1 perturb path; not a baseline-vs-tuned \u03c3_pg/A\u2032 result. Do not use for N planning."
 }

@@ -1,6 +1,7 @@
 {
-  "notes": "Once-shuffled books are generated under tools/bench-bin/ (gitignored). Do not commit .shuf files. Regeneration must reproduce these SHA256 digests bit-for-bit from the locked seeds and source SHA256s.",
+  "notes": "Once-shuffled books are generated under tools/bench-bin/ (gitignored). Do not commit .shuf files. Regeneration must reproduce these SHA256 digests bit-for-bit from the locked seeds and source SHA256s. The generator reads sources in text mode (universal newlines) and writes LF-only output: a CRLF-checked-out source still yields the locked LF shuffled SHA256.",
   "generator": "tools/benchmark/harness/book.py",
+  "text_mode": "read with universal newlines; write LF",
   "books": {
     "8moves_v3": {
       "source": "8moves_v3.pgn",

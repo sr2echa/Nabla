@@ -12,8 +12,13 @@ See [`docs/research/harness-registration.md`](../../docs/research/harness-regist
 | FEN disjoint check | `python3 tools/benchmark/run_harness.py check-book-disjoint` |
 | Determinism | `python3 tools/benchmark/run_harness.py validate-determinism` |
 | A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --perturb-milli 0` |
-| σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --level 1` |
-| H5 | `python3 tools/benchmark/run_harness.py run-h5` |
+| σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --tuned PATH/to/tuned.uci` |
+| Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/sigma_pg_L1.json` |
+| H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci` |
+| Exploratory nElo | `python3 tools/benchmark/run_harness.py run-exploratory-nelo` (noob shuffled `start=20001` `-rounds 28000`, nElo `[0,5]`, `α=β=0.05`) |
+
+`--tuned` is **required** for `measure-sigma-pg` and `run-h5` (no default; no
+`--perturb-milli` on sigma).
 
 ## Primary (confirmatory + sigma)
 
@@ -21,5 +26,6 @@ See [`docs/research/harness-registration.md`](../../docs/research/harness-regist
 nodes=1000000000
 ```
 
-No `tc=`. Post-run: any time forfeit or L2→L1 demotion ⇒ invalid run.
+No `tc=`. Any structural FAIL (budget_exhausted, seldepth, missing telemetry) or
+post-run FAIL (time forfeit, L2→L1 demotion) ⇒ invalid run, non-zero exit.
 Clock-only L2@10+0.1 = **27 160** nodes.

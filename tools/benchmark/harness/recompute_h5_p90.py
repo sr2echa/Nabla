@@ -19,7 +19,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
-from harness.registration import H5_PROTOCOL_ALPHA, H5_SPRT  # noqa: E402
+from harness.registration import ALPHA_I, H5_MAX_ROUNDS, H5_SPRT  # noqa: E402
 
 # Reference: Evaluator mc2.py H5 logistic [0,10] α=0.00625 β=0.05 at Exp0-like
 # L1 gate σ_pg ≈ 0.45–0.50 → p90 games at true +5 ≈ 37.9k.
@@ -41,13 +41,19 @@ def p90_games_at_sigma(sigma_pg: float, *, true_elo: float = 5.0) -> float:
 
 
 def recommend_rounds(sigma_pg: float, current_rounds: int | None = None) -> dict:
+    """A1.3: raise H5 rounds to ceil(p90/2) only upward up to H5_MAX_ROUNDS.
+
+    If ceil(p90/2) > 34200, stop and report to Project Lead (do not invade the
+    σ_pg openings 34201–34700).
+    """
     cur = current_rounds if current_rounds is not None else int(H5_SPRT["rounds"])
     p90 = p90_games_at_sigma(sigma_pg, true_elo=5.0)
     need = int(math.ceil(p90 / 2.0))
-    raise_to = max(cur, need)  # never lower
+    exceeds_cap = need > H5_MAX_ROUNDS
+    raise_to = None if exceeds_cap else max(cur, need)  # never lower; never past cap
     return {
         "sigma_pg": sigma_pg,
-        "h5_alpha": H5_PROTOCOL_ALPHA,
+        "h5_alpha": ALPHA_I,
         "h5_elo0": H5_SPRT["elo0"],
         "h5_elo1": H5_SPRT["elo1"],
         "reference_sigma": _REF_SIGMA,
@@ -55,12 +61,14 @@ def recommend_rounds(sigma_pg: float, current_rounds: int | None = None) -> dict
         "estimated_p90_games_true_plus5": round(p90, 1),
         "ceil_p90_over_2": need,
         "current_rounds": cur,
-        "must_raise": need > cur,
+        "h5_hard_cap": H5_MAX_ROUNDS,
+        "must_raise": (not exceeds_cap) and need > cur,
+        "stop_and_report_to_pl": exceeds_cap,
         "recommended_rounds": raise_to,
         "note": (
-            "Raise -rounds to ceil(p90/2) when must_raise; never lower the "
-            "pre-registered cap. Re-run after measuring σ_pg at T=0 L1 on the "
-            "sigma_pg book slice (openings 34201–34700)."
+            "A1.3: raise -rounds to ceil(p90/2) only upward, ≤34200. "
+            "If ceil(p90/2)>34200: stop and report to Project Lead. "
+            "σ_pg measured at T=0 on openings 34201–34700 (≥500 pairs)."
         ),
     }
 
@@ -79,10 +87,17 @@ def main() -> None:
         raise SystemExit("pass --sigma-pg or --from-json")
     out = recommend_rounds(sigma, args.current_rounds)
     print(json.dumps(out, indent=2))
+    if out.get("stop_and_report_to_pl"):
+        print(
+            f"\nSTOP: ceil(p90/2)={out['ceil_p90_over_2']} > {out['h5_hard_cap']}. "
+            "Report to Project Lead (A1.3); do not invade σ_pg openings 34201–34700.",
+            file=sys.stderr,
+        )
+        raise SystemExit(3)
     if out["must_raise"]:
         print(
             f"\nACTION: raise H5 -rounds from {out['current_rounds']} to "
-            f"{out['recommended_rounds']} (never lower).",
+            f"{out['recommended_rounds']} (never lower; A1.3).",
             file=sys.stderr,
         )
         raise SystemExit(2)

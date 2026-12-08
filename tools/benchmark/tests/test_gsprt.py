@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import pathlib
 import sys
@@ -70,21 +71,22 @@ def test_seldepth_limits_from_code() -> None:
 
 def test_registration_alpha_and_h5_refuse() -> None:
     from harness.registration import (
+        ALPHA_I,
         CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1,
+        CONFIRMATORY_FAMILY_SIZE,
         H5_MAX_ROUNDS,
-        H5_PROTOCOL_ALPHA,
         H5_SPRT,
-        SEQUENTIAL_FAMILY_SIZE,
         SIGMA_START,
         confirmatory_alpha,
         h5_build_ready,
     )
 
-    assert approx(H5_PROTOCOL_ALPHA, 0.00625)
-    assert SEQUENTIAL_FAMILY_SIZE == 4
+    assert approx(ALPHA_I, 0.00625)
+    assert CONFIRMATORY_FAMILY_SIZE == 8
     assert H5_SPRT["rounds"] == 20_000
     assert H5_SPRT["nodes"] == 1_000_000_000
     assert H5_SPRT["tc"] is None
+    assert H5_SPRT["alpha"] == ALPHA_I
     assert H5_SPRT["opening_order"] == "sequential"
     assert H5_SPRT["truncation"]["at_cap"] == "INCONCLUSIVE"
     assert H5_SPRT["truncation"]["ci_98_75"] == "information_only"
@@ -94,8 +96,8 @@ def test_registration_alpha_and_h5_refuse() -> None:
     assert CLOCK_ONLY_L2_NODE_CAP_AT_10_PLUS_0_1 == 27_160
     assert H5_MAX_ROUNDS == 34_200
     assert SIGMA_START == 34_201
-    assert approx(confirmatory_alpha(0.00625, 2), 0.003125)
-    ok, _ = h5_build_ready(
+    assert approx(confirmatory_alpha(ALPHA_I, 2), 0.003125)
+    ok, msg = h5_build_ready(
         {
             "commit": "PLACEHOLDER",
             "param_hash": "PLACEHOLDER",
@@ -104,15 +106,67 @@ def test_registration_alpha_and_h5_refuse() -> None:
         }
     )
     assert not ok
+    assert "f1_or_tsat" in msg or "PLACEHOLDER" in msg or "blocked" in msg.lower()
+    # S-4: default f1 block without PL clearance.
+    blocked, bmsg = h5_build_ready(
+        {
+            "commit": "abc123",
+            "param_hash": "deadbeef",
+            "tuned_uci_path": "/tmp/tuned.uci",
+            "selection_rule": "lowest Texel MSE",
+            "selection_rule_declared_before_first_fit": True,
+            # f1_or_tsat_trip_blocks_h5 omitted → defaults true
+        }
+    )
+    assert not blocked
+    assert "pl_clearance" in bmsg or "blocked" in bmsg.lower()
     ok2, _ = h5_build_ready(
         {
             "commit": "abc123",
             "param_hash": "deadbeef",
+            "tuned_uci_path": "/tmp/tuned.uci",
             "selection_rule": "lowest Texel MSE",
             "selection_rule_declared_before_first_fit": True,
+            "f1_or_tsat_trip_blocks_h5": True,
+            "pl_clearance_amendment": "PL-A1-clearance-2026-12-08",
         }
     )
     assert ok2
+    ok3, _ = h5_build_ready(
+        {
+            "commit": "abc123",
+            "param_hash": "deadbeef",
+            "tuned_uci_path": "/tmp/tuned.uci",
+            "selection_rule": "lowest Texel MSE",
+            "selection_rule_declared_before_first_fit": True,
+            "f1_or_tsat_trip_blocks_h5": False,
+        }
+    )
+    assert ok3
+
+
+def test_confirmatory_alpha_equals_00625_over_k() -> None:
+    """A1.6: every sequential/TOST confirmatory test uses α_i = 0.00625/k."""
+    from harness.registration import (
+        ALPHA_I,
+        CONFIRMATORY_FAMILY_SIZE,
+        CONFIRMATORY_SEQUENTIAL_TOST,
+        FAMILYWISE_ALPHA,
+        H2_SPRT,
+        confirmatory_alpha,
+    )
+
+    assert CONFIRMATORY_FAMILY_SIZE == 8
+    assert approx(FAMILYWISE_ALPHA / CONFIRMATORY_FAMILY_SIZE, ALPHA_I)
+    assert approx(ALPHA_I, 0.00625)
+    assert set(CONFIRMATORY_SEQUENTIAL_TOST) == {"H2", "H3", "H5", "H7"}
+    assert H2_SPRT.get("intersection") is True
+    assert H2_SPRT.get("levels") == (0, 1)
+    for k in (1, 2, 3):
+        expected = 0.00625 / k
+        for name, spec in CONFIRMATORY_SEQUENTIAL_TOST.items():
+            assert approx(spec["alpha"], ALPHA_I), name
+            assert approx(confirmatory_alpha(spec["alpha"], k), expected), f"{name} k={k}"
 
 
 def test_confirmatory_refuses_random_order() -> None:
@@ -150,6 +204,16 @@ def test_refuses_start_rounds_past_slice_end() -> None:
         assert "no-wrap" in str(exc)
 
 
+def _assert_post_run_aborts(post: dict) -> None:
+    """Mirror run_match abort contract: invalid ⇒ RuntimeError (non-zero exit)."""
+    if not post["ok"]:
+        raise RuntimeError(
+            f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
+            f"time_forfeits={post['time_forfeit_count']} "
+            f"l2_to_l1_demotions={post['l2_to_l1_demotion_count']}"
+        )
+
+
 def test_post_run_validator_rejects_time_forfeit() -> None:
     """Synthetic time forfeit ⇒ post_run_validate ok=False; harness exits non-zero."""
     import tempfile
@@ -176,13 +240,8 @@ def test_post_run_validator_rejects_time_forfeit() -> None:
     assert post["time_forfeit_count"] >= 1
     assert post["invalid_reason"] == "time_forfeit"
     assert 1 in post["time_forfeit_opening_indices"]
-    # Mirror run_match: invalid post-run raises → non-zero process exit.
     try:
-        if not post["ok"]:
-            raise RuntimeError(
-                f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
-                f"time_forfeits={post['time_forfeit_count']}"
-            )
+        _assert_post_run_aborts(post)
         raise AssertionError("expected RuntimeError")
     except RuntimeError as exc:
         assert "time_forfeit" in str(exc)
@@ -215,14 +274,122 @@ def test_post_run_validator_rejects_l2_to_l1_demotion() -> None:
     assert post["l2_to_l1_demotion_count"] == 1
     assert post["invalid_reason"] == "l2_to_l1_demotion"
     try:
-        if not post["ok"]:
-            raise RuntimeError(
-                f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "
-                f"l2_to_l1_demotions={post['l2_to_l1_demotion_count']}"
-            )
+        _assert_post_run_aborts(post)
         raise AssertionError("expected RuntimeError")
     except RuntimeError as exc:
         assert "l2_to_l1_demotion" in str(exc)
+
+
+def test_integration_fastchess_termination_forfeit_and_l2_demotion() -> None:
+    """S-5: real post_run_validate path on fastchess-format Termination + L2→L1."""
+    import tempfile
+
+    from harness.match import post_run_validate
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    pgn = td / "fastchess_forfeit.pgn"
+    # fastchess-style headers including [Termination "time forfeit"].
+    pgn.write_text(
+        '[Event "sigma"]\n[Site "?"]\n[Date "2026.12.08"]\n'
+        '[Round "1"]\n[White "Nabla-L2-A"]\n[Black "Nabla-L2-B"]\n'
+        '[Result "0-1"]\n[Termination "time forfeit"]\n'
+        '[TimeControl "-"]\n\n'
+        "1. e4 e5 2. Nf3 Nc6 0-1\n\n"
+        '[Event "sigma"]\n[Site "?"]\n[Date "2026.12.08"]\n'
+        '[Round "1"]\n[White "Nabla-L2-B"]\n[Black "Nabla-L2-A"]\n'
+        '[Result "1-0"]\n[Termination "normal"]\n\n'
+        "1. e4 e5 1-0\n",
+        encoding="utf-8",
+    )
+    post_f = post_run_validate(
+        pgn_path=pgn,
+        engine_log="",
+        move_rows=[],
+        expected_level=2,
+        opening_start_1based=34201,
+    )
+    assert post_f["ok"] is False
+    assert post_f["time_forfeit_count"] >= 1
+    assert post_f["invalid_reason"] in (
+        "time_forfeit",
+        "time_forfeit_and_l2_to_l1_demotion",
+    )
+    try:
+        _assert_post_run_aborts(post_f)
+        raise AssertionError("expected RuntimeError on Termination time forfeit")
+    except RuntimeError as exc:
+        assert "time_forfeit" in str(exc)
+
+    demotion_rows = [
+        {
+            "engine": "Nabla-L2-A",
+            "position": "startpos moves e2e4",
+            "level": 1,
+            "param_hash": "abc",
+            "evaluations": 10,
+            "nodes": 100,
+            "seldepth": 2,
+            "budget_exhausted": False,
+        }
+    ]
+    post_d = post_run_validate(
+        pgn_path=pathlib.Path("/nonexistent.pgn"),
+        engine_log="info string low time fallback",
+        move_rows=demotion_rows,
+        expected_level=2,
+        opening_start_1based=1,
+    )
+    assert post_d["ok"] is False
+    assert post_d["l2_to_l1_demotion_count"] == 1
+    try:
+        _assert_post_run_aborts(post_d)
+        raise AssertionError("expected RuntimeError on L2→L1 demotion")
+    except RuntimeError as exc:
+        assert "l2_to_l1_demotion" in str(exc)
+
+
+def test_sigma_requires_tuned_no_perturb() -> None:
+    """S-1 / PL(a): measure-sigma-pg requires --tuned; no --perturb-milli."""
+    import run_harness as rh
+
+    p = rh.build_parser()
+    try:
+        p.parse_args(["measure-sigma-pg"])
+        raise AssertionError("expected SystemExit: --tuned required")
+    except SystemExit as exc:
+        assert exc.code != 0
+    ns = p.parse_args(["measure-sigma-pg", "--tuned", "/no/such/tuned.uci"])
+    assert ns.tuned.name.endswith("tuned.uci")
+    assert not hasattr(ns, "perturb_milli")
+    sigma_parser = p._subparsers._group_actions[0].choices["measure-sigma-pg"]
+    flat = [o for a in sigma_parser._actions for o in a.option_strings]
+    assert "--perturb-milli" not in flat
+    assert "--tuned" in flat
+    h5_parser = p._subparsers._group_actions[0].choices["run-h5"]
+    h5_flat = [o for a in h5_parser._actions for o in a.option_strings]
+    assert "--tuned" in h5_flat
+    assert "run-exploratory-nelo" in p._subparsers._group_actions[0].choices
+
+    from harness.tuned import load_tuned_param_options
+
+    try:
+        load_tuned_param_options(pathlib.Path("/no/such/tuned.uci"))
+        raise AssertionError("expected missing tuned refuse")
+    except RuntimeError as exc:
+        assert "not found" in str(exc)
+
+
+def test_stand_in_sigma_marked_not_for_n() -> None:
+    """Committed sigma_pg_L0 / A′ outputs are tooling stand-ins."""
+    root = ROOT / "benchmarks" / "harness"
+    for name in (
+        "sigma_pg_L0.json",
+        "ava_prime_L1.json",
+        "validate_ava_prime_L1.json",
+    ):
+        data = json.loads((root / name).read_text(encoding="utf-8"))
+        assert data.get("stand_in") is True, name
+        assert data.get("not_for_N") is True, name
 
 
 def test_shuffle_lock_sha256_constants() -> None:

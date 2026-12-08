@@ -9,8 +9,9 @@
   "tie_break": "rho=1e-3",
   "blocking_trips": ["T-a", "T-b", "T-c", "T-sat"],
   "non_blocking_trips": ["T-edge"],
-  "f1_or_tsat_trip_blocks_h5": false,
+  "f1_or_tsat_trip_blocks_h5": true,
+  "pl_clearance_amendment": "",
   "game_screened_builds_k": 1,
   "game_based_selection_disclosure": "",
-  "notes": "Fill commit + param_hash before the first H5 game. A1-rev1."
+  "notes": "S-4: f1_or_tsat_trip_blocks_h5 defaults true; H5 stays blocked until pl_clearance_amendment records Project Lead clearance. Fill commit, param_hash, tuned_uci_path before the first H5 game. A1-rev1."
 }

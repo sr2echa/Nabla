@@ -310,11 +310,6 @@ def post_run_validate(
                         "level": 1,
                     }
                 )
-        # Also catch UCI info strings that mention fallback if present.
-        for m in re.finditer(r"(?i)low.?time|fallback|level.?1", engine_log):
-            # informational only if telemetry already counted; keep unique
-            pass
-
     invalid = bool(forfeits) or bool(demotions)
     return {
         "ok": not invalid,
@@ -360,16 +355,19 @@ def run_match(
     nodes: int = PRIMARY_NODES,
     concurrency: int = CONCURRENCY,
     do_replay: bool = True,
+    replay_min_positions: int | None = None,
     opening_start_1based: int = 1,
     slice_end: int | None = None,
     enforce_h5_cap: bool = False,
     game_screened_builds_k: int = 1,
     nodes_only: bool = True,
+    abort_on_structural_fail: bool = True,
 ) -> dict[str, Any]:
     """Run a primary-track match.
 
-    A1-rev1: confirmatory and sigma are ``nodes_only=True`` (no tc=). Post-run
-    validator fails the run on any time forfeit or L2→L1 demotion.
+    A1-rev1: confirmatory and sigma are ``nodes_only=True`` (no tc=). Any
+    structural FAIL (budget_exhausted, seldepth breach, missing telemetry) or
+    post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
     """
     ensure_dirs()
     if confirmatory:
@@ -378,6 +376,9 @@ def run_match(
         enforce_h5_cap = True
         opening_start_1based = 1
         nodes_only = True
+        do_replay = True
+        if replay_min_positions is None:
+            replay_min_positions = 1000
 
     if enforce_h5_cap:
         assert_h5_rounds(rounds)
@@ -561,8 +562,15 @@ def run_match(
 
     replay = None
     if do_replay and move_rows:
-        min_pos = 1000 if confirmatory else min(1000, max(1, len(move_rows)))
-        replay = replay_budget_check(move_rows, level=level, min_positions=min_pos)
+        if replay_min_positions is not None:
+            min_pos = replay_min_positions
+        elif confirmatory:
+            min_pos = 1000
+        else:
+            min_pos = min(1000, max(1, len(move_rows)))
+        replay = replay_budget_check(
+            move_rows, level=level, min_positions=min_pos, nodes=nodes
+        )
         if not replay.get("ok"):
             structural.failures.append(f"replay_budget_check failed: {replay}")
             structural.passed = False
@@ -585,13 +593,33 @@ def run_match(
         gsprt_sum["stopped_reason"] = "post_run_validator_" + str(post["invalid_reason"])
         gsprt_sum["post_run_validator"] = post
 
+    usable = bool(structural.passed) and bool(post["ok"])
+    if not usable:
+        gsprt_sum["decision"] = "invalid_run"
+        if not structural.passed and post["ok"]:
+            gsprt_sum["stopped_reason"] = "structural_fail"
+
+    # Per-engine param hashes from telemetry (baseline vs tuned).
+    ph_by_engine: dict[str, list[str]] = {}
+    for row in move_rows:
+        eng = str(row.get("engine") or "")
+        ph = str(row.get("param_hash") or "")
+        if eng and ph:
+            ph_by_engine.setdefault(eng, [])
+            if ph not in ph_by_engine[eng]:
+                ph_by_engine[eng].append(ph)
+
     result = {
         "tag": tag,
+        "usable": usable,
+        "not_for_N": not usable,
         "track": PRIMARY_TRACK,
         "label": label,
         "confirmatory": confirmatory,
         "engine_a": eng_a.name,
         "engine_b": eng_b.name,
+        "engine_a_options": eng_a.options,
+        "engine_b_options": eng_b.options,
         "level": level,
         "tc": None,
         "nodes": nodes,
@@ -611,6 +639,7 @@ def run_match(
         "adjudication": "none",
         "binary_sha256": binary_hash,
         "param_hash": expected_param_hash,
+        "param_hash_by_engine": ph_by_engine,
         "fastchess_version": fc_ver,
         "wall_s": round(elapsed, 2),
         "cmd": cmd,
@@ -626,9 +655,14 @@ def run_match(
         "post_run_validator": post,
         "llr_log": str(llr_path),
     }
-    (out_dir / f"{tag}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    res_mirror = pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness" / f"{tag}.json"
-    res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    # Debug artifact only when unusable; never a usable N input.
+    out_name = f"{tag}.json" if usable else f"{tag}.INVALID.json"
+    (out_dir / out_name).write_text(json.dumps(result, indent=2), encoding="utf-8")
+    res_mirror = (
+        pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness" / out_name
+    )
+    if usable:
+        res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(
         f"  -> games={gsprt_sum['games']} W/L/D={gsprt_sum['wins']}/{gsprt_sum['losses']}/{gsprt_sum['draws']} "
         f"ptnml={gsprt_sum['ptnml']} elo={gsprt_sum['elo']} ci={gsprt_sum['elo_ci95']} "
@@ -636,9 +670,14 @@ def run_match(
         f"decision={gsprt_sum['decision']} stop={gsprt_sum['stopped_reason']} "
         f"forfeits={post['time_forfeit_count']} demotions={post['l2_to_l1_demotion_count']} "
         f"exhausted={exhausted} structural={'PASS' if structural.passed else 'FAIL'} "
-        f"({elapsed:.1f}s)",
+        f"usable={usable} ({elapsed:.1f}s)",
         flush=True,
     )
+    if abort_on_structural_fail and not structural.passed:
+        raise RuntimeError(
+            "structural FAIL (budget_exhausted / seldepth / missing telemetry / "
+            f"replay): {structural.failures}"
+        )
     if not post["ok"]:
         raise RuntimeError(
             f"A1-rev1 post-run validator FAILED ({post['invalid_reason']}): "

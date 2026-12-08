@@ -3,6 +3,10 @@
 Once-shuffled outputs live under ``tools/bench-bin/`` (gitignored). Seeds and
 expected shuffled SHA256 digests are locked in ``book_shuffle.lock.json``.
 Regeneration must reproduce those digests; never edit ``.shuf`` files in place.
+
+Text mode: sources are read with universal newlines and shuffled files are
+written LF-only, so a CRLF working-tree source still matches the locked
+shuffled SHA256.
 """
 
 from __future__ import annotations
