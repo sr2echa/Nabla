@@ -19,5 +19,6 @@
 /benchmarks/harness/**/*.llr.jsonl
 /benchmarks/harness/**/*.INVALID.json
 /benchmarks/harness/**/*.superseded-*.json
+/benchmarks/harness/scratch/
 __pycache__/
 *.pyc

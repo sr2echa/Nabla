@@ -10,6 +10,8 @@ import time
 from typing import Any
 
 from .book import assert_confirmatory_order, assert_h5_rounds, assert_no_wrap
+import os
+
 from .config import (
     ART_DIR,
     CONCURRENCY,
@@ -22,6 +24,7 @@ from .config import (
     EngineConfig,
     engine_fastchess_args,
     fastchess_version,
+    require_fastchess_183,
     sha256_file,
 )
 from .gsprt import GSPRT, GSPRTConfig, pentanomial_elo_ci
@@ -253,18 +256,26 @@ def replay_budget_check(
 
 
 def supersede_existing_usable(tag: str, *dirs: pathlib.Path) -> list[str]:
-    """Rename any prior usable ``<tag>.json`` to ``<tag>.superseded-<ts>.json``."""
+    """Rename any prior usable ``<tag>.json`` collision-proof: ms timestamp + counter."""
     moved: list[str] = []
-    ts = time.strftime("%Y%m%dT%H%M%S")
     for d in dirs:
         if d is None:
             continue
         d = pathlib.Path(d)
         good = d / f"{tag}.json"
-        if good.is_file():
-            dest = d / f"{tag}.superseded-{ts}.json"
-            good.rename(dest)
-            moved.append(str(dest))
+        if not good.is_file():
+            continue
+        ts = time.strftime("%Y%m%dT%H%M%S")
+        ms = int(time.time() * 1000) % 1000
+        counter = 0
+        while True:
+            suffix = f"{ts}-{ms:03d}" if counter == 0 else f"{ts}-{ms:03d}-{counter}"
+            dest = d / f"{tag}.superseded-{suffix}.json"
+            if not dest.exists():
+                break
+            counter += 1
+        good.rename(dest)
+        moved.append(str(dest))
     return moved
 
 
@@ -413,18 +424,27 @@ def run_match(
     game_screened_builds_k: int = 1,
     nodes_only: bool = True,
     abort_on_structural_fail: bool = True,
-    require_param_hash_divergence: bool = False,
+    require_param_hash_divergence: bool = True,
+    expected_hashes_by_engine: dict[str, str] | None = None,
+    require_fastchess_183_gate: bool = False,
     inject: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run a primary-track match.
 
     A1-rev1: confirmatory and sigma are ``nodes_only=True`` (no tc=). Any
     structural FAIL (budget_exhausted, seldepth breach, missing telemetry,
-    ``info string error``, tuned==baseline hash) or post-run FAIL (time forfeit,
-    L2→L1 demotion) aborts with non-zero via raise.
+    ``info string error``, tuned==baseline hash, expected-hash mismatch) or
+    post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
 
-    ``inject`` (tests only): ``{"stdout","pgn","log"}`` skips real fastchess.
+    ``inject`` is test-only and requires ``NABLA_HARNESS_TEST_INJECT=1``.
+    ``require_param_hash_divergence`` defaults True; determinism must pass False.
     """
+    inject_used = inject is not None
+    if inject_used and os.environ.get("NABLA_HARNESS_TEST_INJECT") != "1":
+        raise RuntimeError(
+            "run_match inject=… is test-only; set NABLA_HARNESS_TEST_INJECT=1"
+        )
+
     ensure_dirs()
     if confirmatory:
         assert_confirmatory_order(opening_order)
@@ -436,6 +456,7 @@ def run_match(
         if replay_min_positions is None:
             replay_min_positions = 1000
         require_param_hash_divergence = True
+        require_fastchess_183_gate = True
 
     if enforce_h5_cap:
         assert_h5_rounds(rounds)
@@ -454,16 +475,19 @@ def run_match(
     llr_path = out_dir / f"{tag}.llr.jsonl"
     res_dir = pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness"
 
-    binary_hash = (
-        "0" * 64
-        if inject is not None
-        else sha256_file(NABLA)
-    )
+    binary_hash = "0" * 64 if inject_used else sha256_file(NABLA)
     book_hash = sha256_file(book) if book.exists() else "0" * 64
-    fc_ver = "inject" if inject is not None else fastchess_version()
+    fc_meta: dict[str, Any] = {}
+    if inject_used:
+        fc_ver = "inject"
+    elif require_fastchess_183_gate:
+        fc_meta = require_fastchess_183()
+        fc_ver = fc_meta["fastchess_version"]
+    else:
+        fc_ver = fastchess_version()
 
     tc_arg: str | None = None if nodes_only else None
-    if inject is None:
+    if not inject_used:
         args_a = engine_fastchess_args(eng_a, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
         args_b = engine_fastchess_args(eng_b, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
         for args, eng in ((args_a, eng_a), (args_b, eng_b)):
@@ -533,7 +557,8 @@ def run_match(
         flush=True,
     )
     t0 = time.perf_counter()
-    if inject is not None:
+    if inject_used:
+        assert inject is not None
         pgn_path.write_text(str(inject.get("pgn", "")), encoding="utf-8")
         log_path.write_text(str(inject.get("log", "")), encoding="utf-8")
         stdout = str(inject.get("stdout", ""))
@@ -594,7 +619,7 @@ def run_match(
     move_rows = build_per_move_log(log_blob, moves_path)
     records = records_from_move_log(move_rows)
 
-    if pgn_path.exists() and inject is None:
+    if pgn_path.exists() and not inject_used:
         tag_pgn(
             pgn_path,
             param_hash=expected_param_hash,
@@ -604,18 +629,19 @@ def run_match(
             track=PRIMARY_TRACK,
             elo_model=elo_model,
         )
-    pgn_meta = compress_cull(pgn_path, "pgn") if pgn_path.exists() and inject is None else {}
-    log_meta = compress_cull(log_path, "log") if inject is None else {}
-    moves_meta = compress_cull(moves_path, "moves_jsonl") if inject is None else {}
+    pgn_meta = compress_cull(pgn_path, "pgn") if pgn_path.exists() and not inject_used else {}
+    log_meta = compress_cull(log_path, "log") if not inject_used else {}
+    moves_meta = compress_cull(moves_path, "moves_jsonl") if not inject_used else {}
 
     from .structural import option_diff_allowed
 
     opt_fail = option_diff_allowed(eng_a.options, eng_b.options)
-    allowed_hashes: set[str] | None = None
-    if not opt_fail and eng_a.options != eng_b.options:
-        allowed_hashes = {r.param_hash for r in records if r.param_hash} or {
-            expected_param_hash
-        }
+    # N1: expected hashes are binding. Prefer per-engine map; else single expected.
+    allowed_hashes: set[str] | None
+    if expected_hashes_by_engine:
+        allowed_hashes = set(expected_hashes_by_engine.values())
+    else:
+        allowed_hashes = {expected_param_hash}
 
     structural = check_structural(
         records,
@@ -662,8 +688,28 @@ def run_match(
             )
             structural.passed = False
 
+    # N1: binding expected-hash check per engine (H5 tuned / σ baseline+tuned).
+    if expected_hashes_by_engine:
+        for eng_name, want in expected_hashes_by_engine.items():
+            got = ph_by_engine.get(eng_name) or []
+            if want not in got or set(got) != {want}:
+                structural.failures.append(
+                    f"expected_param_hash mismatch for {eng_name}: "
+                    f"want {want}, got {got}"
+                )
+                structural.passed = False
+    elif records:
+        # Single declared hash must match every telemetry record.
+        bad = [r for r in records if r.param_hash != expected_param_hash]
+        if bad:
+            structural.failures.append(
+                f"expected_param_hash={expected_param_hash} not matched on "
+                f"{len(bad)}/{len(records)} moves"
+            )
+            structural.passed = False
+
     replay = None
-    if do_replay and move_rows and inject is None:
+    if do_replay and move_rows and not inject_used:
         if replay_min_positions is not None:
             min_pos = replay_min_positions
         elif confirmatory:
@@ -753,11 +799,13 @@ def run_match(
         "binary_sha256": binary_hash,
         "param_hash": expected_param_hash,
         "param_hash_by_engine": ph_by_engine,
+        "expected_hashes_by_engine": expected_hashes_by_engine,
         "fastchess_version": fc_ver,
+        "fastchess": {**summary, **fc_meta},
         "wall_s": round(elapsed, 2),
-        "cmd": cmd if inject is None else ["<inject>"],
+        "cmd": cmd if not inject_used else ["<inject>"],
+        "inject_used": inject_used,
         "gsprt": gsprt_sum,
-        "fastchess": summary,
         "pgn": pgn_meta,
         "log": log_meta,
         "moves_log": moves_meta,

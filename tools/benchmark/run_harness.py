@@ -27,6 +27,7 @@ from harness.config import (  # noqa: E402
     RES_DIR,
     SECOND_BOOK,
     nabla_engine,
+    require_fastchess_183,
 )
 from harness.match import run_match  # noqa: E402
 from harness.registration import (  # noqa: E402
@@ -50,11 +51,16 @@ from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml  # noqa: E40
 from harness.tuned import (  # noqa: E402
     discover_param_catalog,
     load_tuned_param_options,
+    param_hash_for_options,
     validate_param_milli,
 )
 
-# Optional release pin; empty means "pin to the SHA recorded at run time".
-HARNESS_COMMIT_EXPECTED_PIN = ""
+# Paths whose dirtiness is ignored (harness output / provisioned binaries).
+_DIRTY_IGNORE_PREFIXES = (
+    "benchmarks/harness/",
+    "tools/bench-bin/",
+    "target/",
+)
 
 
 def _param_hash() -> str:
@@ -65,38 +71,78 @@ def _param_hash() -> str:
     raise RuntimeError("param hash not found")
 
 
-def _harness_git_identity() -> dict:
-    """Live HEAD + dirty-tree flag + expected-pin field (nit 1)."""
+def _git_head_sha() -> str:
     try:
-        sha = subprocess.check_output(
+        return subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip()
     except (OSError, subprocess.CalledProcessError):
-        sha = "unknown"
+        return "unknown"
+
+
+def _harness_tree_dirty(*, before_run: bool = True) -> tuple[bool, list[str]]:
+    """Dirty if any non-ignored path is modified/untracked.
+
+    Ignores harness output dirs so a pristine-code checkout with local result
+    JSON does not look dirty.
+    """
     try:
         porcelain = subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=ROOT, text=True
+            ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
         )
-        dirty = bool(porcelain.strip())
     except (OSError, subprocess.CalledProcessError):
-        dirty = True
-    pin = HARNESS_COMMIT_EXPECTED_PIN or sha
+        return True, ["<git status failed>"]
+    dirty_paths: list[str] = []
+    for line in porcelain.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        if any(path.startswith(p) or path.startswith("./" + p) for p in _DIRTY_IGNORE_PREFIXES):
+            continue
+        dirty_paths.append(path)
+    return bool(dirty_paths), dirty_paths
+
+
+def _harness_git_identity(*, expected_sha: str | None = None) -> dict:
+    sha = _git_head_sha()
+    dirty, dirty_paths = _harness_tree_dirty()
+    pin = expected_sha or ""
     return {
         "harness_commit_sha": sha,
         "harness_tree_dirty": dirty,
+        "harness_dirty_paths_sample": dirty_paths[:20],
         "harness_commit_expected_pin": pin,
-        "harness_commit_matches_pin": (sha == pin) and not dirty,
+        "harness_commit_matches_pin": bool(pin) and (sha == pin) and not dirty,
     }
 
 
-def _harness_commit_sha() -> str:
-    return _harness_git_identity()["harness_commit_sha"]
+def _require_clean_pinned_tree(expected_sha: str | None) -> dict:
+    """σ/H5 gate: require --expected-harness-sha == HEAD and a clean tree."""
+    if not expected_sha:
+        raise SystemExit(
+            "σ/H5 require --expected-harness-sha <git SHA> matching git rev-parse HEAD"
+        )
+    ident = _harness_git_identity(expected_sha=expected_sha)
+    if ident["harness_tree_dirty"]:
+        raise SystemExit(
+            "σ/H5 refuse dirty worktree "
+            f"(sample={ident['harness_dirty_paths_sample']})"
+        )
+    if ident["harness_commit_sha"] != expected_sha:
+        raise SystemExit(
+            f"--expected-harness-sha {expected_sha} != HEAD {ident['harness_commit_sha']}"
+        )
+    return ident
 
 
 def _load_tuned_validated(path: pathlib.Path) -> dict[str, int]:
     _ensure_nabla()
-    catalog = discover_param_catalog(nabla_bin=NABLA)
-    return load_tuned_param_options(path, catalog=catalog, nabla_bin=NABLA)
+    catalog = discover_param_catalog(nabla_bin=NABLA, require_live_uci=True)
+    return load_tuned_param_options(
+        path, catalog=catalog, nabla_bin=NABLA, require_live_uci=True
+    )
 
 
 def _ensure_nabla() -> None:
@@ -219,6 +265,8 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
             expected_param_hash=ph,
             do_replay=args.rounds * 2 >= 20,
             nodes_only=True,
+            # Identical engines: must explicitly disable divergence requirement.
+            require_param_hash_divergence=False,
         )
         g = r["gsprt"]
         pairs = sum(g["ptnml"])
@@ -235,7 +283,7 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
 def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
     """A-vs-A′: required --param + --perturb-milli with |Δ|=1 (audit §9.5/§9.7)."""
     _ensure_nabla()
-    catalog = discover_param_catalog(nabla_bin=NABLA)
+    catalog = discover_param_catalog(nabla_bin=NABLA, require_live_uci=True)
     if abs(int(args.perturb_milli)) != 1:
         raise SystemExit(
             "validate-ava-prime requires --perturb-milli with absolute value 1 "
@@ -252,7 +300,8 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
     subprocess.check_call(
         [sys.executable, str(ROOT / "tools" / "benchmark" / "harness" / "check_book_disjoint.py")]
     )
-    ph = _param_hash()
+    ph_base = _param_hash()
+    ph_prime = param_hash_for_options({key: prime_milli}, nabla_bin=NABLA)
     lvl = args.level
     rounds = min(args.rounds, AVA_PRIME_MAX_ROUNDS)
     a = nabla_engine(f"Nabla-L{lvl}", lvl)
@@ -279,7 +328,8 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         opening_start_1based=AVA_PRIME_START,
         slice_end=AVA_PRIME_MAX_ROUNDS,
         confirmatory=False,
-        expected_param_hash=ph,
+        expected_param_hash=ph_base,
+        expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
         do_replay=True,
         nodes_only=True,
         require_param_hash_divergence=True,
@@ -328,21 +378,27 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     """
     if getattr(args, "tuned", None) is None:
         raise SystemExit("measure-sigma-pg requires --tuned PATH (no default)")
+    lvl = int(args.level)
+    if lvl != 1:
+        raise SystemExit(2)  # A1.3: Level 1 only — refuse, do not warn
+    ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
+    try:
+        fc_meta = require_fastchess_183()
+    except RuntimeError as exc:
+        raise SystemExit(2) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
     ph_baseline = _param_hash()
-    lvl = int(args.level)  # A1.3 default Level 1
-    if lvl != 1:
-        print(f"warning: A1.3 specifies Level 1 for σ_pg; got Level {lvl}", file=sys.stderr)
-    a = nabla_engine(f"Nabla-L{lvl}-baseline", lvl)
-    b = nabla_engine(f"Nabla-L{lvl}-tuned", lvl, extra_options=tuned_opts)
+    ph_tuned = param_hash_for_options(tuned_opts, nabla_bin=NABLA)
+    a = nabla_engine("Nabla-L1-baseline", 1)
+    b = nabla_engine("Nabla-L1-tuned", 1, extra_options=tuned_opts)
     r = run_match(
-        tag=f"sigma_pg_L{lvl}",
+        tag="sigma_pg_L1",
         eng_a=a,
         eng_b=b,
-        level=lvl,
+        level=1,
         book=BOOK_8MOVES_SHUF,
-        seed=BASE_SEED + 200 + lvl,
+        seed=BASE_SEED + 201,
         rounds=SIGMA_ROUNDS,
         elo0=-1000,
         elo1=1000,
@@ -355,11 +411,13 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         slice_end=BOOK_8MOVES_N,
         confirmatory=False,
         expected_param_hash=ph_baseline,
+        expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned},
         do_replay=True,
         replay_min_positions=1000,
         nodes_only=True,
         nodes=PRIMARY_NODES,
         require_param_hash_divergence=True,
+        require_fastchess_183_gate=True,
     )
     if not r.get("usable", True):
         raise SystemExit("sigma run unusable (structural/post-run fail)")
@@ -373,7 +431,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
             "stand_in": False,
             "not_for_N": False,
             "temperature": 0,
-            "level": lvl,
+            "level": 1,
             "nodes_only": True,
             "nodes": PRIMARY_NODES,
             "opening_start_1based": SIGMA_START,
@@ -392,16 +450,16 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
             "tuned_path": str(args.tuned),
             "tuned_options": tuned_opts,
             "param_hash_baseline": ph_baseline,
+            "param_hash_tuned": ph_tuned,
             "param_hash_by_engine": r.get("param_hash_by_engine"),
             "h5_p90_recommendation": recommend_rounds(stats["sigma_pg"]),
-            **_harness_git_identity(),
+            **ident,
+            **fc_meta,
         }
     )
     print(json.dumps(stats, indent=2))
     RES_DIR.mkdir(parents=True, exist_ok=True)
-    (RES_DIR / f"sigma_pg_L{lvl}.json").write_text(
-        json.dumps(stats, indent=2), encoding="utf-8"
-    )
+    (RES_DIR / "sigma_pg_L1.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
 
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
@@ -424,12 +482,25 @@ def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
 def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
+    ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
+    try:
+        fc_meta = require_fastchess_183()
+    except RuntimeError as exc:
+        raise SystemExit(2) from exc
     tuned_opts = _load_tuned_validated(args.tuned)
     build = require_h5_ready()
     _ensure_shuffles()
     h = H5_SPRT
     k = int(build.get("game_screened_builds_k") or 1)
     rounds = h["rounds"] if not args.rounds else args.rounds
+    ph_baseline = _param_hash()
+    ph_tuned_declared = str(build["param_hash"]).strip()
+    ph_tuned_computed = param_hash_for_options(tuned_opts, nabla_bin=NABLA)
+    if ph_tuned_computed != ph_tuned_declared:
+        raise SystemExit(
+            f"H5 tuned hash mismatch: --tuned yields {ph_tuned_computed}, "
+            f"h5_build.json param_hash={ph_tuned_declared}"
+        )
     a = nabla_engine("Nabla-baseline-L1", 1)
     b = nabla_engine("Nabla-tuned-L1", 1, extra_options=tuned_opts)
     r = run_match(
@@ -450,7 +521,8 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         opening_start_1based=1,
         slice_end=h["opening_hard_cap"],
         confirmatory=True,
-        expected_param_hash=build["param_hash"],
+        expected_param_hash=ph_tuned_declared,
+        expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned_declared},
         nodes=h["nodes"],
         do_replay=True,
         replay_min_positions=1000,
@@ -458,6 +530,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         game_screened_builds_k=k,
         nodes_only=True,
         require_param_hash_divergence=True,
+        require_fastchess_183_gate=True,
     )
     print(
         json.dumps(
@@ -466,7 +539,8 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
                 "gsprt": r["gsprt"],
                 "structural": r["structural"]["passed"],
                 "tuned_path": str(args.tuned),
-                **_harness_git_identity(),
+                **ident,
+                **fc_meta,
             },
             indent=2,
         )
@@ -479,7 +553,8 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
         raise SystemExit("run-exploratory-nelo requires --tuned PATH (no default)")
     tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
-    ph = _param_hash()
+    ph_base = _param_hash()
+    ph_tuned = param_hash_for_options(tuned_opts, nabla_bin=NABLA)
     e = EXPLORATORY_NELO
     lvl = int(args.level)
     rounds = int(args.rounds) if args.rounds else int(e["rounds"])
@@ -503,7 +578,8 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
         opening_start_1based=EXPLORATORY_NELO_START,
         slice_end=EXPLORATORY_NELO_START + EXPLORATORY_NELO_ROUNDS - 1,
         confirmatory=False,
-        expected_param_hash=ph,
+        expected_param_hash=ph_base,
+        expected_hashes_by_engine={a.name: ph_base, b.name: ph_tuned},
         do_replay=True,
         nodes_only=True,
         require_param_hash_divergence=True,
@@ -569,12 +645,18 @@ def build_parser() -> argparse.ArgumentParser:
         "measure-sigma-pg",
         help="σ_pg at T=0 Level 1: baseline vs REQUIRED --tuned (A1.3)",
     )
-    sp.add_argument("--level", type=int, default=1, help="A1.3 default Level 1")
+    sp.add_argument("--level", type=int, default=1, help="A1.3: must be 1 (else exit 2)")
     sp.add_argument(
         "--tuned",
         type=pathlib.Path,
         required=True,
         help="path to tuned.uci or params JSON (REQUIRED; no default, no perturb)",
+    )
+    sp.add_argument(
+        "--expected-harness-sha",
+        type=str,
+        required=True,
+        help="must equal git rev-parse HEAD; refuse dirty tree",
     )
     sp.set_defaults(func=cmd_measure_sigma_pg)
 
@@ -591,6 +673,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=pathlib.Path,
         required=True,
         help="path to tuned.uci or params JSON (REQUIRED; no default)",
+    )
+    sp.add_argument(
+        "--expected-harness-sha",
+        type=str,
+        required=True,
+        help="must equal git rev-parse HEAD; refuse dirty tree",
     )
     sp.set_defaults(func=cmd_run_h5)
 

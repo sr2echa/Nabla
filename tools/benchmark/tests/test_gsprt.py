@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import pathlib
 import sys
+
+# Allow run_match inject=… in this test module only.
+os.environ["NABLA_HARNESS_TEST_INJECT"] = "1"
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
@@ -541,6 +545,170 @@ def test_info_string_error_is_structural_fail() -> None:
         assert "info string error" in str(exc).lower() or "structural" in str(exc).lower()
 
 
+def test_expected_param_hash_deadbeef_not_usable() -> None:
+    """N1: declared expected_param_hash=deadbeef that telemetry does not match → INVALID."""
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness.match import run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    log = "\n".join(
+        [
+            "0 Nabla-A <--- position startpos",
+            "0 Nabla-A <--- go nodes 1000000000",
+            _tel_line("Nabla-A", 1, "aaaaaaaaaaaaaaaa"),
+            "0 Nabla-A ---> bestmove e2e4",
+            "0 Nabla-B <--- position startpos moves e2e4",
+            "0 Nabla-B <--- go nodes 1000000000",
+            _tel_line("Nabla-B", 1, "bbbbbbbbbbbbbbbb"),
+            "0 Nabla-B ---> bestmove e7e5",
+        ]
+    )
+    a = EngineConfig(name="Nabla-A", kind="nabla", options={"Level": 1})
+    b = EngineConfig(
+        name="Nabla-B", kind="nabla", options={"Level": 1, "Param_chi": 351}
+    )
+    try:
+        r = run_match(
+            tag="n1_deadbeef",
+            eng_a=a,
+            eng_b=b,
+            level=1,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="sigma_pg",
+            opening_order="sequential",
+            confirmatory=False,
+            expected_param_hash="deadbeef",
+            expected_hashes_by_engine={"Nabla-A": "deadbeef", "Nabla-B": "deadbeef"},
+            do_replay=False,
+            require_param_hash_divergence=True,
+            inject={
+                "stdout": _mock_fastchess_stdout(),
+                "pgn": '[Event "x"]\n[Result "1-0"]\n\n1. e4 1-0\n',
+                "log": log,
+            },
+        )
+        assert r.get("usable") is False
+        raise AssertionError("expected RuntimeError for deadbeef hash mismatch")
+    except RuntimeError as exc:
+        assert "expected_param_hash" in str(exc) or "structural" in str(exc).lower()
+
+
+def test_inject_requires_env_gate() -> None:
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness import match as match_mod
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    a = EngineConfig(name="A", kind="nabla", options={"Level": 1})
+    b = EngineConfig(name="B", kind="nabla", options={"Level": 1})
+    old = os.environ.pop("NABLA_HARNESS_TEST_INJECT", None)
+    try:
+        try:
+            match_mod.run_match(
+                tag="inject_gate",
+                eng_a=a,
+                eng_b=b,
+                level=1,
+                book=book,
+                seed=1,
+                rounds=1,
+                elo0=-1000,
+                elo1=1000,
+                alpha=0.05,
+                beta=0.05,
+                elo_model="normalized",
+                label="t",
+                opening_order="sequential",
+                confirmatory=False,
+                expected_param_hash="x",
+                do_replay=False,
+                require_param_hash_divergence=False,
+                inject={"stdout": _mock_fastchess_stdout(), "pgn": "", "log": ""},
+            )
+            raise AssertionError("inject without env must refuse")
+        except RuntimeError as exc:
+            assert "NABLA_HARNESS_TEST_INJECT" in str(exc)
+    finally:
+        if old is not None:
+            os.environ["NABLA_HARNESS_TEST_INJECT"] = old
+        else:
+            os.environ["NABLA_HARNESS_TEST_INJECT"] = "1"
+
+
+def test_fastchess_version_gate_fake_binary() -> None:
+    """Item 10: refuse binary that does not report 1.8.3."""
+    import tempfile
+
+    from harness.config import require_fastchess_183
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    fake = td / "fastchess"
+    fake.write_text(
+        "#!/bin/sh\necho 'fastchess 9.9.9 bogus'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    try:
+        require_fastchess_183(fake)
+        raise AssertionError("expected refuse for non-1.8.3")
+    except RuntimeError as exc:
+        assert "1.8.3" in str(exc)
+
+
+def test_params_rs_findall_all_57() -> None:
+    from harness.tuned import discover_param_catalog_from_params_rs
+
+    cat = discover_param_catalog_from_params_rs()
+    assert len(cat) == 57
+
+
+def test_duplicate_tuned_keys_refused() -> None:
+    import tempfile
+
+    from harness.tuned import discover_param_catalog, load_tuned_param_options
+
+    cat = discover_param_catalog()
+    td = pathlib.Path(tempfile.mkdtemp())
+    p = td / "dup.uci"
+    p.write_text(
+        "setoption name Param_chi value 351\n"
+        "setoption name Param_chi value 352\n",
+        encoding="utf-8",
+    )
+    try:
+        load_tuned_param_options(p, catalog=cat)
+        raise AssertionError("expected duplicate refuse")
+    except RuntimeError as exc:
+        assert "duplicate" in str(exc).lower()
+
+
+def test_live_uci_required_for_judging() -> None:
+    from harness.tuned import discover_param_catalog
+
+    try:
+        discover_param_catalog(
+            nabla_bin=pathlib.Path("/no/such/nabla"),
+            require_live_uci=True,
+        )
+        raise AssertionError("expected refuse without live uci")
+    except RuntimeError as exc:
+        assert "live" in str(exc).lower() or "uci" in str(exc).lower()
+
+
 def test_sigma_requires_tuned_no_perturb() -> None:
     """S-1 / PL(a): measure-sigma-pg requires --tuned; no --perturb-milli."""
     import run_harness as rh
@@ -551,16 +719,27 @@ def test_sigma_requires_tuned_no_perturb() -> None:
         raise AssertionError("expected SystemExit: --tuned required")
     except SystemExit as exc:
         assert exc.code != 0
-    ns = p.parse_args(["measure-sigma-pg", "--tuned", "/no/such/tuned.uci"])
+    ns = p.parse_args(
+        [
+            "measure-sigma-pg",
+            "--tuned",
+            "/no/such/tuned.uci",
+            "--expected-harness-sha",
+            "abc",
+        ]
+    )
     assert ns.tuned.name.endswith("tuned.uci")
+    assert ns.expected_harness_sha == "abc"
     assert not hasattr(ns, "perturb_milli")
     sigma_parser = p._subparsers._group_actions[0].choices["measure-sigma-pg"]
     flat = [o for a in sigma_parser._actions for o in a.option_strings]
     assert "--perturb-milli" not in flat
     assert "--tuned" in flat
+    assert "--expected-harness-sha" in flat
     h5_parser = p._subparsers._group_actions[0].choices["run-h5"]
     h5_flat = [o for a in h5_parser._actions for o in a.option_strings]
     assert "--tuned" in h5_flat
+    assert "--expected-harness-sha" in h5_flat
     exp = p._subparsers._group_actions[0].choices["run-exploratory-nelo"]
     exp_flat = [o for a in exp._actions for o in a.option_strings]
     assert "--tuned" in exp_flat

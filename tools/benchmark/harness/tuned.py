@@ -1,9 +1,8 @@
-"""Load and validate tuned Param_* overrides (Evaluator S-1b).
+"""Load and validate tuned Param_* overrides (Evaluator S-1b / hardening).
 
-Catalog of legal ``Param_*`` names/min/max is derived from Nabla's ``uci``
-option output (preferred) or, if the binary is unavailable, from
-``crates/nabla-core/src/params.rs``. Values are integer milli-units only.
-Unknown keys are never silently dropped or auto-prefixed.
+Catalog of legal ``Param_*`` names/min/max is derived from Nabla's live ``uci``
+option output. The ``params.rs`` fallback is for tooling only and is forbidden
+for σ / H5 / exploratory / A′. Values are integer milli-units only.
 """
 
 from __future__ import annotations
@@ -12,20 +11,21 @@ import json
 import pathlib
 import re
 import subprocess
+import sys
+import warnings
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 DEFAULT_NABLA = ROOT / "target" / "release" / "nabla"
 PARAMS_RS = ROOT / "crates" / "nabla-core" / "src" / "params.rs"
 
-# Exact UCI option line Nabla emits (case-exact Param_* name).
 _UCI_PARAM_RE = re.compile(
     r"^option name (Param_[A-Za-z0-9_]+) type spin default (-?\d+) min (-?\d+) max (-?\d+)\s*$"
 )
-# Only exact setoption lines are accepted in .uci files (not "option name …").
 _SETOPTION_RE = re.compile(r"^setoption name (Param_[A-Za-z0-9_]+) value (.+)\s*$")
-_PARAMS_RS_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([0-9.]+)\s*,\s*\[([0-9.]+)\s*,\s*([0-9.]+)\]"
+# Find every ``name = def, [min, max]`` occurrence on a source line (multi-param lines).
+_PARAMS_RS_FINDALL_RE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([0-9.]+)\s*,\s*\[([0-9.]+)\s*,\s*([0-9.]+)\]"
 )
 _INT_RE = re.compile(r"^-?\d+$")
 
@@ -34,57 +34,83 @@ def _milli_round(x: float) -> int:
     return int(round(x * 1000.0))
 
 
-def discover_param_catalog(
-    *,
+def discover_param_catalog_from_uci(
     nabla_bin: pathlib.Path | None = None,
-    params_rs: pathlib.Path | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Return ``{Param_name: {default, min, max}}`` in milli-units.
-
-    Prefers live ``uci`` output from the engine binary so the list cannot drift
-    from what fastchess will actually set (case-sensitive option names).
-    """
+    """Parse live ``uci`` output. Empty dict if binary missing / no Param lines."""
     catalog: dict[str, dict[str, int]] = {}
     binary = pathlib.Path(nabla_bin) if nabla_bin else DEFAULT_NABLA
-    if binary.is_file():
-        proc = subprocess.run(
-            [str(binary)],
-            input="uci\nquit\n",
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        for line in (proc.stdout or "").splitlines():
-            m = _UCI_PARAM_RE.match(line.strip())
-            if not m:
-                continue
-            catalog[m.group(1)] = {
-                "default": int(m.group(2)),
-                "min": int(m.group(3)),
-                "max": int(m.group(4)),
-            }
-    if catalog:
+    if not binary.is_file():
         return catalog
+    proc = subprocess.run(
+        [str(binary)],
+        input="uci\nquit\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    for line in (proc.stdout or "").splitlines():
+        m = _UCI_PARAM_RE.match(line.strip())
+        if not m:
+            continue
+        catalog[m.group(1)] = {
+            "default": int(m.group(2)),
+            "min": int(m.group(3)),
+            "max": int(m.group(4)),
+        }
+    return catalog
 
+
+def discover_param_catalog_from_params_rs(
+    params_rs: pathlib.Path | None = None,
+) -> dict[str, dict[str, int]]:
+    """Fallback parser: every ``name = def, [min, max]`` on each line."""
+    catalog: dict[str, dict[str, int]] = {}
     rs = pathlib.Path(params_rs) if params_rs else PARAMS_RS
-    if rs.is_file():
-        for line in rs.read_text(encoding="utf-8").splitlines():
-            m = _PARAMS_RS_RE.match(line)
-            if not m:
-                continue
-            name, default_s, min_s, max_s = m.groups()
+    if not rs.is_file():
+        return catalog
+    for line in rs.read_text(encoding="utf-8").splitlines():
+        for name, default_s, min_s, max_s in _PARAMS_RS_FINDALL_RE.findall(line):
             key = f"Param_{name}"
             catalog[key] = {
                 "default": _milli_round(float(default_s)),
                 "min": _milli_round(float(min_s)),
                 "max": _milli_round(float(max_s)),
             }
-    if not catalog:
-        raise RuntimeError(
-            "could not discover Param_* catalog from nabla uci output or params.rs"
-        )
     return catalog
+
+
+def discover_param_catalog(
+    *,
+    nabla_bin: pathlib.Path | None = None,
+    params_rs: pathlib.Path | None = None,
+    require_live_uci: bool = False,
+) -> dict[str, dict[str, int]]:
+    """Return ``{Param_name: {default, min, max}}`` in milli-units.
+
+    σ / H5 / exploratory / A′ must pass ``require_live_uci=True``.
+    """
+    catalog = discover_param_catalog_from_uci(nabla_bin)
+    if catalog:
+        return catalog
+    if require_live_uci:
+        raise RuntimeError(
+            "live Nabla `uci` Param_* catalog required for σ/H5/exploratory/A′ "
+            f"(binary missing or emitted no Param_ options: {nabla_bin or DEFAULT_NABLA})"
+        )
+    catalog = discover_param_catalog_from_params_rs(params_rs)
+    if catalog:
+        msg = (
+            "WARNING: Param_* catalog fell back to params.rs parse "
+            f"({len(catalog)} entries) — not valid for σ/H5/exploratory/A′"
+        )
+        print(msg, file=sys.stderr)
+        warnings.warn(msg, stacklevel=2)
+        return catalog
+    raise RuntimeError(
+        "could not discover Param_* catalog from nabla uci output or params.rs"
+    )
 
 
 def parse_milli_int(value: Any, *, label: str) -> int:
@@ -126,7 +152,6 @@ def validate_param_milli(
 ) -> tuple[str, int]:
     cat = catalog or discover_param_catalog()
     key = name if name.startswith("Param_") else f"Param_{name}"
-    # Accept bare symbol only when calling with symbol form; still require catalog hit.
     if key not in cat and name in cat:
         key = name
     validate_param_key(key, cat)
@@ -142,11 +167,12 @@ def load_tuned_param_options(
     *,
     catalog: dict[str, dict[str, int]] | None = None,
     nabla_bin: pathlib.Path | None = None,
+    require_live_uci: bool = False,
 ) -> dict[str, int]:
     """Return validated ``{Param_*: milli_int}`` or raise RuntimeError.
 
-    Refuses: ``option name …`` declaration lines, wrong-case keys, non-Param
-    keys, non-integer / float values, out-of-range milli, empty tuned sets.
+    Refuses duplicate keys (JSON and line formats), UCI declaration lines,
+    wrong-case keys, non-Param keys, non-integer / float values, OOR milli.
     """
     if path is None:
         raise RuntimeError("tuned params path is required (no default)")
@@ -154,22 +180,30 @@ def load_tuned_param_options(
     if not p.is_file():
         raise RuntimeError(f"tuned params file not found: {p}")
 
-    cat = catalog or discover_param_catalog(nabla_bin=nabla_bin)
+    cat = catalog or discover_param_catalog(
+        nabla_bin=nabla_bin, require_live_uci=require_live_uci
+    )
     raw = p.read_text(encoding="utf-8")
     opts: dict[str, int] = {}
+
+    def _set(key: str, milli: int, *, where: str) -> None:
+        if key in opts:
+            raise RuntimeError(f"duplicate Param_* key {key!r} in {where}")
+        opts[key] = milli
 
     if p.suffix.lower() == ".json":
         data = json.loads(raw)
         if isinstance(data, dict) and isinstance(data.get("params"), dict):
-            # Wrapper only; keys inside still must be exact Param_*.
             data = data["params"]
         if not isinstance(data, dict):
             raise RuntimeError(f"tuned JSON must be an object: {p}")
+        # JSON object keys are unique by parse, but nested merge could still
+        # conflict if the same key appears after unwrapping — check anyway.
         for k, v in data.items():
             key = str(k)
             validate_param_key(key, cat)
             _, milli = validate_param_milli(key, v, cat)
-            opts[key] = milli
+            _set(key, milli, where=str(p))
     else:
         for lineno, line in enumerate(raw.splitlines(), start=1):
             s = line.strip()
@@ -189,10 +223,39 @@ def load_tuned_param_options(
             key, val_s = m.group(1), m.group(2).strip()
             validate_param_key(key, cat)
             _, milli = validate_param_milli(key, val_s, cat)
-            opts[key] = milli
+            _set(key, milli, where=f"{p}:{lineno}")
 
     if not opts:
         raise RuntimeError(
             f"tuned file {p} has no Param_* options — refuse empty / stand-in tuned build"
         )
     return opts
+
+
+def param_hash_for_options(
+    options: dict[str, Any],
+    *,
+    nabla_bin: pathlib.Path | None = None,
+) -> str:
+    """Compute Nabla parameter hash after applying Param_* milli overrides."""
+    binary = pathlib.Path(nabla_bin) if nabla_bin else DEFAULT_NABLA
+    cmds = ["uci"]
+    for k, v in options.items():
+        if str(k).startswith("Param_"):
+            cmds.append(f"setoption name {k} value {v}")
+    cmds += ["isready", "bench 0", "quit"]
+    proc = subprocess.run(
+        [str(binary)],
+        input="\n".join(cmds) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("Parameter hash"):
+            return line.split(":")[-1].strip()
+    raise RuntimeError(
+        f"could not read Parameter hash after applying {options!r} "
+        f"(stdout tail: {(proc.stdout or '')[-400:]})"
+    )

@@ -52,14 +52,41 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def fastchess_version() -> str:
+REQUIRED_FASTCHESS_VERSION = "1.8.3"
+
+
+def fastchess_version(bin_path: pathlib.Path | None = None) -> str:
+    binary = pathlib.Path(bin_path) if bin_path else FASTCHESS
     try:
         p = subprocess.run(
-            [str(FASTCHESS), "--version"], capture_output=True, text=True, check=False
+            [str(binary), "--version"], capture_output=True, text=True, check=False
         )
         return (p.stdout or p.stderr).strip().splitlines()[0][:160]
     except OSError:
         return "unknown"
+
+
+def require_fastchess_183(bin_path: pathlib.Path | None = None) -> dict[str, str]:
+    """σ/H5 gate: refuse unless the fastchess binary reports version 1.8.3.
+
+    Upstream tags the 1.8.3 release as ``v1.8.3-alpha``; the version string must
+    contain ``1.8.3``. Exit code 2 for callers that SystemExit on failure.
+    """
+    binary = pathlib.Path(bin_path) if bin_path else FASTCHESS
+    if not binary.is_file():
+        raise RuntimeError(f"fastchess binary missing: {binary}")
+    ver = fastchess_version(binary)
+    if REQUIRED_FASTCHESS_VERSION not in ver:
+        raise RuntimeError(
+            f"fastchess version refused: got {ver!r}, need {REQUIRED_FASTCHESS_VERSION} "
+            f"(binary={binary})"
+        )
+    return {
+        "fastchess_version": ver,
+        "fastchess_sha256": sha256_file(binary),
+        "fastchess_path": str(binary),
+        "fastchess_required": REQUIRED_FASTCHESS_VERSION,
+    }
 
 
 @dataclass(frozen=True)
