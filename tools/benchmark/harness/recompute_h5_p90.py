@@ -47,6 +47,8 @@ _CANONICAL_SIGMA_JSON_NAMES = frozenset({"sigma_pg_L1.json"})
 
 def corrected_p90_rounds(sigma_pg: float) -> float:
     """Scale the P-10 L1 p90 rounds by (σ / σ_ref)²."""
+    if not math.isfinite(float(sigma_pg)):
+        raise ValueError(f"sigma_pg must be finite; got {sigma_pg!r}")
     if sigma_pg <= 0:
         raise ValueError("sigma_pg must be > 0")
     return _REF_P90_ROUNDS_TRUE_PLUS5 * (sigma_pg / _REF_SIGMA) ** 2
@@ -63,6 +65,8 @@ def recommend_rounds(sigma_pg: float, current_rounds: int | None = None) -> dict
 
     Stop and report to Project Lead if σ_pg ≥ 0.65 or corrected_p90_rounds > 34200.
     """
+    if not math.isfinite(float(sigma_pg)):
+        raise ValueError(f"sigma_pg must be finite; got {sigma_pg!r}")
     if float(sigma_pg) <= 0:
         raise ValueError("sigma_pg must be > 0")
     cur = current_rounds if current_rounds is not None else int(H5_SPRT["rounds"])

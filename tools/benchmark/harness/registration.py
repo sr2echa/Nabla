@@ -375,12 +375,20 @@ SPRT_STOPPED_REASONS = {
     "truncate_inconclusive": "round cap reached; exact LLR inside bounds",
     "cap_exact_llr_accept_h0": "round cap; exact LLR at/below lower bound",
     "cap_exact_llr_accept_h1": "round cap; exact LLR at/above upper bound",
-    "fastchess_sprt_accept_h0": "validated fastchess H0 stop before the cap",
-    "fastchess_sprt_accept_h1": "validated fastchess H1 stop before the cap",
-    "sprt_accept_h0": "approx-LLR path: LLR at/below lower bound (ITP stop)",
-    "sprt_accept_h1": "approx-LLR path: LLR at/above upper bound (ITP stop)",
-    "sprt_continue": "approx-LLR path: LLR still in-band (not a stop)",
-    "sigma_measurement_exempt_from_sprt_gate": "σ_pg spread run; SPRT gate exempt",
+    "fastchess_sprt_accept_h0": "legacy alias; prefer sprt_accept_h0",
+    "fastchess_sprt_accept_h1": "legacy alias; prefer sprt_accept_h1",
+    "sprt_accept_h0": (
+        "fastchess H0 stop line present and exact harness LLR beyond lower bound"
+    ),
+    "sprt_accept_h1": (
+        "fastchess H1 stop line present and exact harness LLR beyond upper bound"
+    ),
+    "sprt_continue": "LLR still in-band (label only; never a silent accept)",
+    "sigma_measurement_exempt_from_sprt_gate": (
+        "σ_pg spread run; SPRT gate exempt only for non-finite LLR with elo±1000"
+    ),
+    "zst_verify_failed": "PGN zst failed decompress/length/sha256 verify",
+    "pgn_missing": "required PGN absent for post-run forfeit scan",
 }
 
 

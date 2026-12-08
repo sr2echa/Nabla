@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from .book import assert_confirmatory_order, assert_h5_rounds, assert_no_wrap
@@ -78,6 +79,49 @@ def resolve_bench_phase(override: int | None = None) -> int | None:
     return int(raw)
 
 
+def pgn_export_dir_under_store(path: pathlib.Path) -> bool:
+    """True when ``path`` resolves to the registered store dir or a subdir."""
+    store = DEFAULT_PGN_EXPORT_DIR.resolve()
+    try:
+        path.resolve().relative_to(store)
+        return True
+    except ValueError:
+        return False
+
+
+def make_pgn_export_run_id(tag: str, short_sha: str) -> str:
+    """Unique export id: tag + UTC timestamp + short sha (no overwrite collisions)."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    sha = re.sub(r"[^0-9a-fA-F]", "", short_sha)[:8] or "00000000"
+    safe_tag = re.sub(r"[^\w.-]+", "_", tag)
+    return f"{safe_tag}_{ts}_{sha}"
+
+
+def ensure_pgn_export_ready(
+    *,
+    registered: bool,
+    export_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """Pre-flight export dir: exists, writable; registered runs must be under store."""
+    dest = resolve_pgn_export_dir(export_dir)
+    if registered and not pgn_export_dir_under_store(dest):
+        raise RuntimeError(
+            "registered run (H5/σ) pgn export dir must resolve under "
+            f"{DEFAULT_PGN_EXPORT_DIR}; got {dest} "
+            "(non-registered runs cannot count for H5 or σ)"
+        )
+    if (not dest.is_dir()) or (not os.access(dest, os.W_OK)):
+        raise RuntimeError(
+            f"pgn export dir missing or not writable: {dest}"
+        )
+    return dest.resolve()
+
+
+def force_bench_phase_export(phase: int = 3) -> None:
+    """Force phase-3+ so PGN export is mandatory (H5 / σ)."""
+    os.environ[BENCH_PHASE_ENV] = str(int(phase))
+
+
 def ensure_dirs() -> None:
     ART_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -98,14 +142,17 @@ def compress_cull(
     run_id: str | None = None,
     phase: int | None = None,
     export_dir: pathlib.Path | None = None,
+    require_registered_store: bool = False,
 ) -> dict[str, Any]:
     """Compress ``path`` to ``.zst``; never delete the archive (V33-32).
 
     Raw may be deleted only after a successful verify (decompress + byte length
     and sha256 match). PGN archives for phase-3+ runs are always exported to
     ``export_dir/<run-id>.pgn.zst`` regardless of size; a missing/unwritable
-    export dir is a structural error. The 5 MiB limit applies only to files
-    committed to git (``GIT_TRACKED_ARTIFACT_MAX_BYTES``), never to keep/export.
+    export dir is a structural error. The exported copy is re-hashed and must
+    match the source zst sha256. Existing export paths are refused (no
+    overwrite). The 5 MiB limit applies only to files committed to git
+    (``GIT_TRACKED_ARTIFACT_MAX_BYTES``), never to keep/export.
     """
     import zstandard as zstd
 
@@ -145,18 +192,26 @@ def compress_cull(
     # Phase-3+: always export the PGN zst (size-agnostic); fail closed on I/O.
     eff_phase = resolve_bench_phase(phase)
     if kind == "pgn" and eff_phase is not None and eff_phase >= 3:
-        dest_dir = resolve_pgn_export_dir(export_dir)
-        if (not dest_dir.is_dir()) or (not os.access(dest_dir, os.W_OK)):
-            raise RuntimeError(
-                f"phase-{eff_phase}+ pgn export dir missing or not writable: "
-                f"{dest_dir}"
-            )
+        dest_dir = ensure_pgn_export_ready(
+            registered=bool(require_registered_store),
+            export_dir=export_dir,
+        )
         rid = run_id if run_id is not None else path.stem
         dest = dest_dir / f"{rid}.pgn.zst"
+        if dest.exists():
+            raise RuntimeError(f"refuse pgn export overwrite: {dest}")
         shutil.copy2(out, dest)
+        export_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+        if export_sha != zst_sha256:
+            dest.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"pgn export sha256 mismatch: source={zst_sha256} "
+                f"exported={export_sha} path={dest}"
+            )
         meta["pgn_export"] = str(dest)
-        meta["pgn_export_sha256"] = zst_sha256
+        meta["pgn_export_sha256"] = export_sha
         meta["pgn_export_bytes"] = dest.stat().st_size
+        meta["pgn_export_run_id"] = rid
     return meta
 
 
@@ -171,25 +226,32 @@ SPRT_LLR_DISAGREE_TOL = SPRT_FC_LLR_HALF_ULP + SPRT_ITP_ERROR  # 5.6e-3
 SPRT_DELTA_LLR_ERROR = "sprt_delta_llr_error"
 SPRT_STOP_VS_EXACT_ERROR = "sprt_stop_vs_exact_error"
 
-# Approx-LLR (ITP) stop labels: sprt_continue only when LLR is in-band.
-SPRT_APPROX_ACCEPT_H1 = "sprt_accept_h1"
-SPRT_APPROX_ACCEPT_H0 = "sprt_accept_h0"
+# Accept labels used only when a matching fastchess stop line is present AND
+# the exact harness LLR is beyond the bound (see resolve_sprt_verdict stop path).
+# Never accept on the approx (ITP) LLR alone — that stays sprt_continue_before_cap_error.
+SPRT_ACCEPT_H1 = "sprt_accept_h1"
+SPRT_ACCEPT_H0 = "sprt_accept_h0"
+# Back-compat aliases (same strings).
+SPRT_APPROX_ACCEPT_H1 = SPRT_ACCEPT_H1
+SPRT_APPROX_ACCEPT_H0 = SPRT_ACCEPT_H0
 SPRT_APPROX_CONTINUE = "sprt_continue"
 
 
 def approx_llr_stopped_reason(
     llr: float, lower_bound: float, upper_bound: float
 ) -> str:
-    """Label a stop/continue from approximate LLR vs bounds (labelling only).
+    """Map an LLR vs bounds to the accept/continue *label names* (labelling only).
 
-    Used when the SPRT decision comes from the approx (ITP) LLR path.
-    ``sprt_continue`` is only for in-band LLR; past a bound is an accept stop.
+    Does **not** decide a verdict by itself. ``resolve_sprt_verdict`` applies
+    ``sprt_accept_h0``/``sprt_accept_h1`` only when a matching fastchess stop
+    line is present and the exact harness LLR is beyond the bound. A bare
+    past-bound approx LLR with no stop remains ``sprt_continue_before_cap_error``.
     Does not change bounds, the LLR formula, or thresholds.
     """
     if float(llr) >= float(upper_bound):
-        return SPRT_APPROX_ACCEPT_H1
+        return SPRT_ACCEPT_H1
     if float(llr) <= float(lower_bound):
-        return SPRT_APPROX_ACCEPT_H0
+        return SPRT_ACCEPT_H0
     return SPRT_APPROX_CONTINUE
 
 # Exact fastchess d7b47e8 stop line: fmt::format(
@@ -325,21 +387,24 @@ def resolve_sprt_verdict(
     - ΔLLR beyond ``SPRT_LLR_DISAGREE_TOL`` → ``sprt_delta_llr_error``.
     - Stop-vs-exact-LLR disagreement (check b)
       → ``sprt_stop_vs_exact_error``.
-    - Any fastchess SPRT stop line at/past the round cap (anomalous: d7b47e8
-      roundrobin.cpp cannot fire a stop at the cap)
-      → ``sprt_stop_at_cap_error``.
+    - Any fastchess SPRT stop line at/past the round cap →
+      ``sprt_stop_at_cap_error``. Note: ``roundrobin.cpp:152`` *can* fire an
+      SPRT-crossing stop on the final game; registered rule treats stop-at-cap
+      as INVALID conservatively anyway.
 
     Cap branch (finite LLR, no stop): exact LLR vs bounds; continue →
-    inconclusive. Before the cap with a validated stop → that accept.
-    Continue before the cap with no stop → ERROR/INVALID.
+    inconclusive. Before the cap with a validated stop → that accept
+    (``sprt_accept_h0`` / ``sprt_accept_h1``). Continue before the cap with
+    no stop → ERROR/INVALID (never accept on the approx LLR alone).
 
     ``at_cap`` is ``games >= max_games`` (not ``max_games - 1``). The d7b47e8
     quirk (``updateSprtStatus`` before ``match_count_++``, roundrobin.cpp
-    133/135/152) explains why fastchess prints no stop *at* the final game
-    count — see ``smoke/sprt_cap_evidence/sprt_cap_finite.stdout.txt``
+    133/135/152) explains why many finite mid-band logs print no stop *at*
+    the final game count — see ``smoke/sprt_cap_evidence/sprt_cap_finite.stdout.txt``
     (Games: 32 of 32, no SPRT-completed line) vs ``sprt_stop_early.stdout.txt``
     (Games: 18 of 64 with a real stop). It does **not** justify treating
-    ``max_games - 1`` as already at the cap.
+    ``max_games - 1`` as already at the cap, and it does **not** mean a stop
+    at the cap is impossible.
     """
     at_cap = int(games) >= int(max_games)
     disagree: float | None = None
@@ -410,9 +475,9 @@ def resolve_sprt_verdict(
             out["stopped_reason"] = "sprt_stop_at_cap_error"
             out["force_invalid"] = True
             out["invalid_reason"] = (
-                "fastchess SPRT stop line at or past the round cap is anomalous "
-                "(d7b47e8 cannot fire updateSprtStatus at final_matchcount_); "
-                "run is INVALID"
+                "fastchess SPRT stop line at or past the round cap; "
+                "roundrobin.cpp:152 can fire on the final game, but registered "
+                "rule treats stop-at-cap as INVALID conservatively"
             )
             return out
         reason = _stop_vs_exact_invalid(
@@ -430,8 +495,11 @@ def resolve_sprt_verdict(
             out["llr_disagreement_flag"] = True
             out["invalid_reason"] = reason
             return out
+        # Matching stop line + exact LLR beyond the bound (check b passed).
         out["decision"] = fastchess_verdict
-        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
+        out["stopped_reason"] = (
+            SPRT_ACCEPT_H1 if fastchess_verdict == "accept_h1" else SPRT_ACCEPT_H0
+        )
         return out
 
     # 3d: at the cap with no stop — exact LLR vs bounds only (unchanged).
@@ -449,28 +517,14 @@ def resolve_sprt_verdict(
         out["stopped_reason"] = "truncate_inconclusive"
         return out
 
-    # Approx-LLR stop: ITP LLR past a bound is an accept/reject stop, never
-    # labelled sprt_continue (that label is only for in-band approx LLR).
-    if fastchess_llr is not None and not _llr_is_nonfinite(fastchess_llr):
-        approx_reason = approx_llr_stopped_reason(
-            float(fastchess_llr), lower_bound, upper_bound
-        )
-        if approx_reason == SPRT_APPROX_ACCEPT_H1:
-            out["decision"] = "accept_h1"
-            out["stopped_reason"] = approx_reason
-            return out
-        if approx_reason == SPRT_APPROX_ACCEPT_H0:
-            out["decision"] = "accept_h0"
-            out["stopped_reason"] = approx_reason
-            return out
-
-    # Silent sprt_continue before the cap is forbidden.
+    # No stop line before the cap → INVALID. Never accept on approx LLR alone.
     out["decision"] = "invalid_run"
     out["stopped_reason"] = "sprt_continue_before_cap_error"
     out["force_invalid"] = True
     out["invalid_reason"] = (
         "SPRT still in continue before the round cap with no fastchess H0/H1 stop; "
-        "recorded as ERROR/INVALID (never a silent verdict)"
+        "recorded as ERROR/INVALID (never a silent verdict; approx LLR alone "
+        "cannot accept)"
     )
     return out
 
@@ -795,18 +849,39 @@ def post_run_validate(
     move_rows: list[dict[str, Any]],
     expected_level: int,
     opening_start_1based: int,
+    require_pgn: bool = False,
+    pgn_text: str | None = None,
 ) -> dict[str, Any]:
     """A1-rev1: any time forfeit OR L2→L1 demotion ⇒ run invalid.
 
     L2→L1 demotion detection only applies when ``expected_level == 2``. At Level 1
     (H5 / σ_pg default) the gate cannot fire: telemetry ``level=1`` is the
     expected Level, not a demotion. See also docs/research/harness-registration.md.
+
+    When ``require_pgn`` is True (non-inject runs), a missing PGN fails closed
+    with ``invalid_reason=pgn_missing``. ``pgn_text`` may supply in-memory PGN
+    (e.g. before compress_cull deletes the raw, or for >5 MiB scans).
     """
+    del engine_log  # reserved for future log-based gates
     forfeits: list[dict[str, Any]] = []
     demotions: list[dict[str, Any]] = []
 
-    if pgn_path.exists():
-        games = _split_pgn_games(pgn_path.read_text(encoding="utf-8", errors="replace"))
+    text: str | None = pgn_text
+    if text is None and pgn_path.exists():
+        text = pgn_path.read_text(encoding="utf-8", errors="replace")
+    if text is None:
+        if require_pgn:
+            return {
+                "ok": False,
+                "time_forfeit_count": 0,
+                "time_forfeit_opening_indices": [],
+                "time_forfeits": [],
+                "l2_to_l1_demotion_count": 0,
+                "l2_to_l1_demotions_sample": [],
+                "invalid_reason": "pgn_missing",
+            }
+    else:
+        games = _split_pgn_games(text)
         for i, g in enumerate(games):
             if _TIME_FORFEIT_RE.search(g):
                 # Opening index: games come in colour-reversed pairs.
@@ -891,6 +966,7 @@ def run_match(
     allow_fastchess_sha_mismatch: bool = False,
     write_summary_json: bool = True,
     inject: dict[str, Any] | None = None,
+    registered: bool = False,
 ) -> dict[str, Any]:
     """Run a primary-track match.
 
@@ -898,6 +974,9 @@ def run_match(
     structural FAIL (budget_exhausted, seldepth breach, missing telemetry,
     ``info string error``, tuned==baseline hash, expected-hash mismatch) or
     post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
+
+    ``registered=True`` (H5 / σ) forces export under the registered store path.
+    Non-registered runs cannot count for H5 or σ.
 
     ``write_summary_json=False`` skips writing ``<tag>.json`` / ``.INVALID.json``
     (σ uses this so the spread check can run before any usable JSON is written).
@@ -909,6 +988,12 @@ def run_match(
     if inject_used and os.environ.get("NABLA_HARNESS_TEST_INJECT") != "1":
         raise RuntimeError(
             "run_match inject=… is test-only; set NABLA_HARNESS_TEST_INJECT=1"
+        )
+    # F2: refuse before any H5 gate so the label cannot sneak into confirmatory.
+    if confirmatory and label == "sigma_pg":
+        raise RuntimeError(
+            "sigma_pg label refused inside confirmatory/H5 runs "
+            "(σ exemption cannot apply to H5)"
         )
 
     ensure_dirs()
@@ -1066,9 +1151,18 @@ def run_match(
         confirmatory=confirmatory,
         stop_conflict=bool(fc_sprt.get("fastchess_stop_conflict")),
     )
-    # X1: σ is a spread measurement with wide elo0/elo1 (±1000); its LLR is often
-    # NaN and is not an SPRT verdict — exempt from the SPRT LLR INVALID gate.
-    if label == "sigma_pg":
+    # F2: σ exemption only for non-finite LLR with elo±1000 and confirmatory=False.
+    sigma_exempt = (
+        label == "sigma_pg"
+        and not confirmatory
+        and float(elo0) == -1000.0
+        and float(elo1) == 1000.0
+        and (
+            _llr_is_nonfinite(fc_sprt.get("fastchess_llr"))
+            or _llr_is_nonfinite(float(gsprt.llr))
+        )
+    )
+    if sigma_exempt:
         verdict = {
             **verdict,
             "force_invalid": False,
@@ -1129,29 +1223,28 @@ def run_match(
             track=PRIMARY_TRACK,
             elo_model=elo_model,
         )
-    _phase = resolve_bench_phase()
-    _export_dir = resolve_pgn_export_dir()
-    pgn_meta = (
-        compress_cull(
-            pgn_path,
-            "pgn",
-            run_id=tag,
-            phase=_phase,
-            export_dir=_export_dir,
+
+    # H1: forfeit scan BEFORE compress_cull (raw may be deleted after zst verify).
+    # Covers H5-size PGNs (>5 MiB) as well as small runs. Missing PGN fails closed
+    # when not inject.
+    pgn_text_for_validate: str | None = None
+    if pgn_path.exists():
+        pgn_text_for_validate = pgn_path.read_text(
+            encoding="utf-8", errors="replace"
         )
-        if pgn_path.exists() and not inject_used
-        else {}
+    post = post_run_validate(
+        pgn_path=pgn_path,
+        engine_log=log_blob,
+        move_rows=move_rows,
+        expected_level=level,
+        opening_start_1based=opening_start_1based,
+        require_pgn=not inject_used,
+        pgn_text=pgn_text_for_validate,
     )
-    log_meta = (
-        compress_cull(log_path, "log", run_id=tag, phase=_phase)
-        if not inject_used
-        else {}
-    )
-    moves_meta = (
-        compress_cull(moves_path, "moves_jsonl", run_id=tag, phase=_phase)
-        if not inject_used
-        else {}
-    )
+    if not post["ok"]:
+        gsprt_sum["decision"] = "invalid_run"
+        gsprt_sum["stopped_reason"] = "post_run_validator_" + str(post["invalid_reason"])
+        gsprt_sum["post_run_validator"] = post
 
     from .structural import option_diff_allowed
 
@@ -1270,17 +1363,37 @@ def run_match(
         structural.failures.append(f"budget_exhausted on {exhausted} logged moves")
         structural.passed = False
 
-    post = post_run_validate(
-        pgn_path=pgn_path,
-        engine_log=log_blob,
-        move_rows=move_rows,
-        expected_level=level,
-        opening_start_1based=opening_start_1based,
-    )
-    if not post["ok"]:
+    # Compress/cull AFTER post_run_validate so forfeits are never skipped when
+    # the raw PGN is deleted. Cull also runs for inject when a PGN was written
+    # (tests must cover forfeit+cull). Phase-3+ export uses a unique run-id.
+    _phase = resolve_bench_phase()
+    _export_dir = resolve_pgn_export_dir()
+    export_run_id = make_pgn_export_run_id(tag, binary_hash)
+    pgn_meta: dict[str, Any] = {}
+    log_meta: dict[str, Any] = {}
+    moves_meta: dict[str, Any] = {}
+    if pgn_path.exists():
+        pgn_meta = compress_cull(
+            pgn_path,
+            "pgn",
+            run_id=export_run_id,
+            phase=_phase,
+            export_dir=_export_dir,
+            require_registered_store=bool(registered),
+        )
+    if log_path.exists():
+        log_meta = compress_cull(log_path, "log", run_id=tag, phase=_phase)
+    if moves_path.exists():
+        moves_meta = compress_cull(
+            moves_path, "moves_jsonl", run_id=tag, phase=_phase
+        )
+
+    zst_verify_failed = bool(pgn_meta) and pgn_meta.get("zst_verified") is False
+    if zst_verify_failed:
+        structural.failures.append("zst_verify_failed")
+        structural.passed = False
         gsprt_sum["decision"] = "invalid_run"
-        gsprt_sum["stopped_reason"] = "post_run_validator_" + str(post["invalid_reason"])
-        gsprt_sum["post_run_validator"] = post
+        gsprt_sum["stopped_reason"] = "zst_verify_failed"
 
     if sprt_force_invalid:
         structural.failures.append(
@@ -1289,10 +1402,12 @@ def run_match(
         )
         structural.passed = False
 
-    usable = bool(structural.passed) and bool(post["ok"])
+    usable = bool(structural.passed) and bool(post["ok"]) and not zst_verify_failed
     if not usable:
         gsprt_sum["decision"] = "invalid_run"
-        if sprt_force_invalid and post["ok"]:
+        if zst_verify_failed:
+            gsprt_sum["stopped_reason"] = "zst_verify_failed"
+        elif sprt_force_invalid and post["ok"]:
             # Keep resolve_sprt_verdict's *_error reason; only label a true
             # continue-below-cap when no SPRT error reason is already set.
             existing = str(gsprt_sum.get("stopped_reason") or "")
@@ -1308,6 +1423,7 @@ def run_match(
         "track": PRIMARY_TRACK,
         "label": label,
         "confirmatory": confirmatory,
+        "registered": bool(registered),
         "engine_a": eng_a.name,
         "engine_b": eng_b.name,
         "engine_a_options": eng_a.options,

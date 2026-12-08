@@ -35,7 +35,9 @@ from harness.config import (  # noqa: E402
 from harness.match import (  # noqa: E402
     BENCH_PHASE_ENV,
     PGN_EXPORT_DIR_ENV,
+    ensure_pgn_export_ready,
     finalize_run_outcome,
+    force_bench_phase_export,
     run_match,
 )
 from harness.registration import (  # noqa: E402
@@ -515,6 +517,13 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     lvl = int(args.level)
     if lvl != 1:
         raise SystemExit(2)  # A1.3: Level 1 only — refuse, do not warn
+    # M2/M3: phase-3 export mandatory; pre-flight registered store path.
+    force_bench_phase_export(3)
+    try:
+        ensure_pgn_export_ready(registered=True)
+    except RuntimeError as exc:
+        _write_sigma_invalid(f"sigma pgn export preflight: {exc}")
+        raise SystemExit(1) from exc
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
@@ -551,8 +560,8 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     a = nabla_engine("Nabla-L1-baseline", 1)
     b = nabla_engine("Nabla-L1-tuned", 1, extra_options=tuned_opts)
     # Do not write summary JSON inside run_match: spread must run first.
-    # G-B: any exception (forfeit, structural abort, …) must INVALID the live σ
-    # so an older usable file never stays current.
+    # G-B / F1: any exception (forfeit, structural abort, require_min_pairs, …)
+    # must INVALID the live σ so an older usable file never stays current.
     try:
         r = run_match(
             tag="sigma_pg_L1",
@@ -582,75 +591,109 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
             require_fastchess_183_gate=True,
             allow_fastchess_sha_mismatch=False,
             write_summary_json=False,
+            registered=True,
         )
+        if not r.get("usable", True):
+            _write_sigma_invalid(
+                "sigma run unusable (structural/post-run fail)",
+                extra={
+                    **ident,
+                    **fc_meta,
+                    **move_diff,
+                    "gsprt": r.get("gsprt"),
+                    "pgn": r.get("pgn"),
+                },
+            )
+            raise SystemExit(1)
+        ptnml = r["gsprt"]["ptnml"]
+        require_min_pairs(ptnml, int(SIGMA_PG["min_pairs"]))
+        stats = sigma_pg_from_ptnml(ptnml)
+        if not math.isfinite(float(stats["sigma_pg"])):
+            _write_sigma_invalid(
+                f"sigma_pg is not finite: {stats['sigma_pg']!r}",
+                extra={
+                    **ident,
+                    **fc_meta,
+                    **move_diff,
+                    "ptnml": list(ptnml),
+                    "pgn": r.get("pgn"),
+                },
+            )
+            raise SystemExit(1)
+        occupied = sum(1 for c in ptnml if c > 0)
+        ok_spread, spread_reason = sigma_spread_ok(ptnml, sigma_pg=stats["sigma_pg"])
+        if not ok_spread:
+            _write_sigma_invalid(
+                spread_reason,
+                extra={
+                    **ident,
+                    **fc_meta,
+                    **move_diff,
+                    "ptnml": list(ptnml),
+                    "sigma_pg": stats["sigma_pg"],
+                    "occupied_ptnml_bins": occupied,
+                    "pairs": stats.get("pairs"),
+                    "pgn": r.get("pgn"),
+                },
+            )
+            raise SystemExit(1)
+        lock = load_shuffle_lock()["books"]["8moves_v3"]
+        pgn_meta = r.get("pgn") or {}
+        stats.update(
+            {
+                "usable": True,
+                "stand_in": False,
+                "not_for_N": False,
+                "temperature": 0,
+                "level": 1,
+                "nodes_only": True,
+                "nodes": PRIMARY_NODES,
+                "opening_start_1based": SIGMA_START,
+                "rounds": SIGMA_ROUNDS,
+                "slice_end": BOOK_8MOVES_N,
+                "slice": {
+                    "book": "8moves_v3.pgn.shuf",
+                    "start_1based": SIGMA_START,
+                    "rounds": SIGMA_ROUNDS,
+                    "end_1based": BOOK_8MOVES_N,
+                },
+                "book_shuffled_sha256": r["book_sha256"],
+                "book_shuffled_sha256_locked": lock["shuffled_sha256"],
+                "book_shuffled_sha256_expected": BOOK_8MOVES_SHUF_SHA256,
+                "binary_sha256": r["binary_sha256"],
+                "tuned_path": str(args.tuned),
+                "tuned_options": tuned_opts,
+                "param_hash_baseline": ph_baseline,
+                "param_hash_tuned": ph_tuned,
+                "param_hash_by_engine": r.get("param_hash_by_engine"),
+                "occupied_ptnml_bins": occupied,
+                "h5_p90_recommendation": recommend_rounds(stats["sigma_pg"]),
+                "pgn": pgn_meta,
+                "pgn_export": pgn_meta.get("pgn_export"),
+                "pgn_export_sha256": pgn_meta.get("pgn_export_sha256"),
+                "pgn_export_bytes": pgn_meta.get("pgn_export_bytes"),
+                "pgn_export_run_id": pgn_meta.get("pgn_export_run_id"),
+                **move_diff,
+                **ident,
+                **fc_meta,
+            }
+        )
+        print(json.dumps(stats, indent=2))
+        _write_sigma_usable(stats)
+    except SystemExit:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        _write_sigma_invalid(
+            f"sigma post-match error: {exc}",
+            extra={**ident, **fc_meta, **move_diff},
+        )
+        raise SystemExit(1) from exc
     except Exception as exc:
         _write_sigma_invalid(
             f"sigma run_match exception: {exc}",
             extra={**ident, **fc_meta, **move_diff},
         )
         raise
-    if not r.get("usable", True):
-        _write_sigma_invalid(
-            "sigma run unusable (structural/post-run fail)",
-            extra={**ident, **fc_meta, **move_diff, "gsprt": r.get("gsprt")},
-        )
-        raise SystemExit(1)
-    ptnml = r["gsprt"]["ptnml"]
-    require_min_pairs(ptnml, int(SIGMA_PG["min_pairs"]))
-    stats = sigma_pg_from_ptnml(ptnml)
-    occupied = sum(1 for c in ptnml if c > 0)
-    ok_spread, spread_reason = sigma_spread_ok(ptnml, sigma_pg=stats["sigma_pg"])
-    if not ok_spread:
-        _write_sigma_invalid(
-            spread_reason,
-            extra={
-                **ident,
-                **fc_meta,
-                **move_diff,
-                "ptnml": list(ptnml),
-                "sigma_pg": stats["sigma_pg"],
-                "occupied_ptnml_bins": occupied,
-                "pairs": stats.get("pairs"),
-            },
-        )
-        raise SystemExit(1)
-    lock = load_shuffle_lock()["books"]["8moves_v3"]
-    stats.update(
-        {
-            "usable": True,
-            "stand_in": False,
-            "not_for_N": False,
-            "temperature": 0,
-            "level": 1,
-            "nodes_only": True,
-            "nodes": PRIMARY_NODES,
-            "opening_start_1based": SIGMA_START,
-            "rounds": SIGMA_ROUNDS,
-            "slice_end": BOOK_8MOVES_N,
-            "slice": {
-                "book": "8moves_v3.pgn.shuf",
-                "start_1based": SIGMA_START,
-                "rounds": SIGMA_ROUNDS,
-                "end_1based": BOOK_8MOVES_N,
-            },
-            "book_shuffled_sha256": r["book_sha256"],
-            "book_shuffled_sha256_locked": lock["shuffled_sha256"],
-            "book_shuffled_sha256_expected": BOOK_8MOVES_SHUF_SHA256,
-            "binary_sha256": r["binary_sha256"],
-            "tuned_path": str(args.tuned),
-            "tuned_options": tuned_opts,
-            "param_hash_baseline": ph_baseline,
-            "param_hash_tuned": ph_tuned,
-            "param_hash_by_engine": r.get("param_hash_by_engine"),
-            "occupied_ptnml_bins": occupied,
-            "h5_p90_recommendation": recommend_rounds(stats["sigma_pg"]),
-            **move_diff,
-            **ident,
-            **fc_meta,
-        }
-    )
-    print(json.dumps(stats, indent=2))
-    _write_sigma_usable(stats)
 
 
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
@@ -662,9 +705,16 @@ def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
         sigma = load_sigma_from_json(pathlib.Path(args.from_json))
     if sigma is None:
         raise SystemExit("pass --sigma-pg or --from-json")
-    if float(sigma) <= 0:
-        raise SystemExit("sigma_pg must be > 0")
-    out = recommend_rounds(float(sigma), args.current_rounds)
+    try:
+        if not math.isfinite(float(sigma)):
+            raise ValueError(f"sigma_pg must be finite; got {sigma!r}")
+        if float(sigma) <= 0:
+            raise ValueError("sigma_pg must be > 0")
+        out = recommend_rounds(float(sigma), args.current_rounds)
+    except (ValueError, OverflowError) as exc:
+        # Fail closed without a traceback on NaN/inf / bad σ.
+        print(json.dumps({"invalid": True, "invalid_reason": str(exc)}, indent=2))
+        raise SystemExit(1) from None
     print(json.dumps(out, indent=2))
     if out.get("stop_and_report_to_pl"):
         raise SystemExit(3)
@@ -672,9 +722,43 @@ def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
         raise SystemExit(2)
 
 
+def _write_h5_invalid(reason: str, *, extra: dict | None = None) -> None:
+    """Write INVALID H5 under RUN_DIR + artifacts before non-zero exit (M3)."""
+    payload = {
+        "usable": False,
+        "stand_in": False,
+        "not_for_N": True,
+        "invalid": True,
+        "invalid_reason": reason,
+        **(extra or {}),
+    }
+    body = json.dumps(payload, indent=2) + "\n"
+    superseded = finalize_run_outcome(
+        "h5_confirmatory",
+        RUN_DIR,
+        ART_DIR / "h5_confirmatory",
+        usable=False,
+        body=body,
+    )
+    payload["superseded_usable_outputs"] = superseded
+    body = json.dumps(payload, indent=2) + "\n"
+    (RUN_DIR / "h5_confirmatory.INVALID.json").write_text(body, encoding="utf-8")
+    (ART_DIR / "h5_confirmatory" / "h5_confirmatory.INVALID.json").write_text(
+        body, encoding="utf-8"
+    )
+    print(json.dumps(payload, indent=2))
+
+
 def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
+    # M2/M3: phase-3 export mandatory; pre-flight before the long match.
+    force_bench_phase_export(3)
+    try:
+        ensure_pgn_export_ready(registered=True)
+    except RuntimeError as exc:
+        _write_h5_invalid(f"h5 pgn export preflight: {exc}")
+        raise SystemExit(1) from exc
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
@@ -697,36 +781,44 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         )
     a = nabla_engine("Nabla-baseline-L1", 1)
     b = nabla_engine("Nabla-tuned-L1", 1, extra_options=tuned_opts)
-    r = run_match(
-        tag="h5_confirmatory",
-        eng_a=a,
-        eng_b=b,
-        level=1,
-        book=BOOK_8MOVES_SHUF,
-        seed=BASE_SEED + 500,
-        rounds=rounds,
-        elo0=h["elo0"],
-        elo1=h["elo1"],
-        alpha=h["alpha"],
-        beta=h["beta"],
-        elo_model=h["elo_model"],
-        label="confirmatory",
-        opening_order="sequential",
-        opening_start_1based=1,
-        slice_end=h["opening_hard_cap"],
-        confirmatory=True,
-        expected_param_hash=ph_tuned_declared,
-        expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned_declared},
-        nodes=h["nodes"],
-        do_replay=True,
-        replay_min_positions=1000,
-        enforce_h5_cap=True,
-        game_screened_builds_k=k,
-        nodes_only=True,
-        require_param_hash_divergence=True,
-        require_fastchess_183_gate=True,
-        allow_fastchess_sha_mismatch=False,
-    )
+    try:
+        r = run_match(
+            tag="h5_confirmatory",
+            eng_a=a,
+            eng_b=b,
+            level=1,
+            book=BOOK_8MOVES_SHUF,
+            seed=BASE_SEED + 500,
+            rounds=rounds,
+            elo0=h["elo0"],
+            elo1=h["elo1"],
+            alpha=h["alpha"],
+            beta=h["beta"],
+            elo_model=h["elo_model"],
+            label="confirmatory",
+            opening_order="sequential",
+            opening_start_1based=1,
+            slice_end=h["opening_hard_cap"],
+            confirmatory=True,
+            expected_param_hash=ph_tuned_declared,
+            expected_hashes_by_engine={a.name: ph_baseline, b.name: ph_tuned_declared},
+            nodes=h["nodes"],
+            do_replay=True,
+            replay_min_positions=1000,
+            enforce_h5_cap=True,
+            game_screened_builds_k=k,
+            nodes_only=True,
+            require_param_hash_divergence=True,
+            require_fastchess_183_gate=True,
+            allow_fastchess_sha_mismatch=False,
+            registered=True,
+        )
+    except Exception as exc:
+        _write_h5_invalid(
+            f"h5 export/validation exception: {exc}",
+            extra={**ident, **fc_meta},
+        )
+        raise SystemExit(1) from exc
     print(
         json.dumps(
             {
@@ -734,6 +826,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
                 "gsprt": r["gsprt"],
                 "structural": r["structural"]["passed"],
                 "tuned_path": str(args.tuned),
+                "pgn": r.get("pgn"),
                 **ident,
                 **fc_meta,
             },

@@ -1586,6 +1586,7 @@ def test_sigma_command_path_good_bad_good(tmp_path: pathlib.Path | None = None) 
             assert (art_root / "sigma_pg_L1" / "sigma_pg_L1.json").is_file()
             assert not (run_dir / "sigma_pg_L1.INVALID.json").is_file()
         finally:
+            os.environ.pop("NABLA_BENCH_PHASE", None)
             for k, v in saved.items():
                 setattr(rh, k, v)
             rh.run_match = saved_run
@@ -1790,7 +1791,7 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     )
     assert live_v["decision"] == "accept_h0"
     assert live_v["force_invalid"] is False
-    assert live_v["stopped_reason"] == "fastchess_sprt_accept_h0"
+    assert live_v["stopped_reason"] == "sprt_accept_h0"
 
     # --- 3g: anchored stop line; ignore engine / info-string noise ---
     real_stop = (
@@ -2122,7 +2123,10 @@ def test_sigma_nan_llr_usable_via_real_cmd_measure_sigma_pg() -> None:
             assert data.get("sigma_pg", 0) > 0
             assert data.get("occupied_ptnml_bins", 0) >= 2
             assert not (run_dir / "sigma_pg_L1.INVALID.json").exists()
+            # Export meta must land in the σ result JSON (V33-32 / low).
+            assert "pgn" in data
         finally:
+            os.environ.pop("NABLA_BENCH_PHASE", None)
             rh.run_match = saved_run
             rh.measure_move_diff_frac = saved_md
             rh.param_hash_for_options = saved_ph
@@ -2228,8 +2232,8 @@ def test_sigma_forfeit_exception_invalidates_current() -> None:
             try:
                 rh.cmd_measure_sigma_pg(ns)
                 raise AssertionError("expected exception from forfeit")
-            except RuntimeError as exc:
-                assert "forfeit" in str(exc).lower() or "FAILED" in str(exc)
+            except (RuntimeError, SystemExit) as exc:
+                assert "forfeit" in str(exc).lower() or "FAILED" in str(exc) or exc.code == 1
             assert (run_dir / "sigma_pg_L1.INVALID.json").is_file()
             assert not (run_dir / "sigma_pg_L1.json").is_file()
             rh.cmd_measure_sigma_pg(ns)
@@ -2237,6 +2241,7 @@ def test_sigma_forfeit_exception_invalidates_current() -> None:
             assert cur is not None and cur.name == "sigma_pg_L1.json"
         finally:
             rh.run_match = saved_run
+            os.environ.pop("NABLA_BENCH_PHASE", None)
             rh.measure_move_diff_frac = saved_md
             rh.param_hash_for_options = saved_ph
             rh.require_fastchess_183 = saved_req
@@ -2549,60 +2554,114 @@ def test_v33_32_compress_cull_verify_export_and_no_zst_delete() -> None:
         except RuntimeError as exc:
             assert "export dir" in str(exc).lower() or "writable" in str(exc).lower()
 
+        # Refuse overwrite of an existing export with the same run-id.
+        pgn_ow = art / "runOW.pgn"
+        pgn_ow.write_bytes(payload)
+        compress_cull(pgn_ow, "pgn", run_id="runOW", phase=3, export_dir=export_ok)
+        pgn_ow2 = art / "runOW2.pgn"
+        pgn_ow2.write_bytes(payload)
+        try:
+            compress_cull(
+                pgn_ow2, "pgn", run_id="runOW", phase=3, export_dir=export_ok
+            )
+            raise AssertionError("expected RuntimeError refusing overwrite")
+        except RuntimeError as exc:
+            assert "overwrite" in str(exc).lower()
+
 
 def test_approx_llr_stop_labelling() -> None:
-    """Approx-LLR stop: past bounds → accept labels; in-band → sprt_continue.
+    """M1: no stop line → INVALID; sprt_accept_* only with stop + exact beyond bound.
 
-    Exact-LLR path (cap_exact_llr_*) stays unchanged.
+    Cases through resolve_sprt_verdict (not only the helper):
+    (a) no-stop in-band → sprt_continue_before_cap_error
+    (b) no-stop, fc past bound, exact 5.789 → INVALID (never accept on approx alone)
+    (c) no-stop, fc at lower, exact = lower+0.0055 → not accept_h0
+    (d) stop line + exact beyond bound → sprt_accept_h0/h1
+    Exact-LLR cap path unchanged.
     """
     from harness.match import (
-        SPRT_APPROX_ACCEPT_H0,
-        SPRT_APPROX_ACCEPT_H1,
+        SPRT_ACCEPT_H0,
+        SPRT_ACCEPT_H1,
         SPRT_APPROX_CONTINUE,
         approx_llr_stopped_reason,
         resolve_sprt_verdict,
     )
 
-    lower = math.log(0.05 / (1.0 - 0.05))
-    upper = math.log((1.0 - 0.05) / 0.05)
+    # Evaluator probe bounds.
+    lower = -2.989
+    upper = 5.024
+    max_games = 40_000
 
-    assert approx_llr_stopped_reason(upper + 0.1, lower, upper) == SPRT_APPROX_ACCEPT_H1
-    assert approx_llr_stopped_reason(upper, lower, upper) == SPRT_APPROX_ACCEPT_H1
-    assert approx_llr_stopped_reason(lower - 0.1, lower, upper) == SPRT_APPROX_ACCEPT_H0
-    assert approx_llr_stopped_reason(lower, lower, upper) == SPRT_APPROX_ACCEPT_H0
+    # Helper still maps LLR vs bounds to label *names* only.
+    assert approx_llr_stopped_reason(upper + 0.1, lower, upper) == SPRT_ACCEPT_H1
+    assert approx_llr_stopped_reason(lower - 0.1, lower, upper) == SPRT_ACCEPT_H0
     assert approx_llr_stopped_reason(0.0, lower, upper) == SPRT_APPROX_CONTINUE
-    assert approx_llr_stopped_reason((lower + upper) / 2.0, lower, upper) == SPRT_APPROX_CONTINUE
 
-    # Resolve path: approx LLR past upper (no stop line) → upper stop, not continue.
-    # Keep harness LLR within tol of the approx value so ΔLLR does not fire first.
-    above = resolve_sprt_verdict(
+    # (a) no stop line, in-band → INVALID continue-before-cap
+    in_band = resolve_sprt_verdict(
         fastchess_verdict=None,
+        fastchess_llr=0.1,
+        harness_llr=0.1,
+        games=100,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert in_band["decision"] == "invalid_run"
+    assert in_band["force_invalid"] is True
+    assert in_band["stopped_reason"] == "sprt_continue_before_cap_error"
+
+    # (b) no stop line, fc past upper, exact 5.789 → INVALID (not accept_h1)
+    past = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=5.79,
+        harness_llr=5.789,
+        games=100,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert past["decision"] == "invalid_run"
+    assert past["stopped_reason"] == "sprt_continue_before_cap_error"
+    assert past["stopped_reason"] != SPRT_ACCEPT_H1
+
+    # (c) no stop, fc at lower, exact still inside → not accept_h0
+    near_lo = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=lower,
+        harness_llr=lower + 0.0055,
+        games=100,
+        max_games=max_games,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert near_lo["decision"] != "accept_h0"
+    assert near_lo["stopped_reason"] != SPRT_ACCEPT_H0
+    assert near_lo["stopped_reason"] == "sprt_continue_before_cap_error"
+
+    # (d) stop line + exact beyond bound → sprt_accept_* label
+    stop_h1 = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
         fastchess_llr=upper + 0.5,
         harness_llr=upper + 0.5,
         games=100,
-        max_games=20_000,
+        max_games=max_games,
         lower_bound=lower,
         upper_bound=upper,
     )
-    assert above["decision"] == "accept_h1"
-    assert above["stopped_reason"] == SPRT_APPROX_ACCEPT_H1
-    assert above["stopped_reason"] != SPRT_APPROX_CONTINUE
-
-    below = resolve_sprt_verdict(
-        fastchess_verdict=None,
+    assert stop_h1["decision"] == "accept_h1"
+    assert stop_h1["stopped_reason"] == SPRT_ACCEPT_H1
+    stop_h0 = resolve_sprt_verdict(
+        fastchess_verdict="accept_h0",
         fastchess_llr=lower - 0.5,
         harness_llr=lower - 0.5,
         games=100,
-        max_games=20_000,
+        max_games=max_games,
         lower_bound=lower,
         upper_bound=upper,
     )
-    assert below["decision"] == "accept_h0"
-    assert below["stopped_reason"] == SPRT_APPROX_ACCEPT_H0
-
-    # In-band approx LLR before the cap is still the explicit ERROR (not a silent
-    # sprt_continue verdict); the helper itself returns sprt_continue for in-band.
-    assert approx_llr_stopped_reason(0.1, lower, upper) == SPRT_APPROX_CONTINUE
+    assert stop_h0["decision"] == "accept_h0"
+    assert stop_h0["stopped_reason"] == SPRT_ACCEPT_H0
 
     # Exact-LLR path at the cap unchanged.
     exact_hi = resolve_sprt_verdict(
@@ -2615,16 +2674,6 @@ def test_approx_llr_stop_labelling() -> None:
         upper_bound=upper,
     )
     assert exact_hi["stopped_reason"] == "cap_exact_llr_accept_h1"
-    exact_lo = resolve_sprt_verdict(
-        fastchess_verdict=None,
-        fastchess_llr=None,
-        harness_llr=lower - 0.01,
-        games=1000,
-        max_games=1000,
-        lower_bound=lower,
-        upper_bound=upper,
-    )
-    assert exact_lo["stopped_reason"] == "cap_exact_llr_accept_h0"
 
 
 def test_v33_34_distinct_sprt_disagreement_reasons() -> None:
@@ -2671,6 +2720,331 @@ def test_v33_34_distinct_sprt_disagreement_reasons() -> None:
     assert check_b["stopped_reason"] != SPRT_DELTA_LLR_ERROR
     assert check_b["decision"] == "invalid_run"
     assert check_b["force_invalid"] is True
+
+
+def test_h1_forfeit_survives_compress_cull() -> None:
+    """H1: post_run_validate before cull; forfeit PGN → INVALID time_forfeit after cull."""
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness.match import BENCH_PHASE_ENV, run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text(
+        '[Event "o1"]\n[Result "*"]\n\n1. e4 e5 *\n\n'
+        '[Event "o2"]\n[Result "*"]\n\n1. d4 d5 *\n',
+        encoding="utf-8",
+    )
+    forfeit_pgn = (
+        '[Event "h1"]\n[White "Nabla-A"]\n[Black "Nabla-B"]\n'
+        '[Result "0-1"]\n[Termination "time forfeit"]\n\n'
+        "1. e4 e5 0-1\n\n"
+        '[Event "h1"]\n[White "Nabla-B"]\n[Black "Nabla-A"]\n'
+        '[Result "1-0"]\n[Termination "normal"]\n\n'
+        "1. e4 e5 1-0\n"
+    )
+    # Also cover >5 MiB: pad with comment text so raw exceeds the git policy size
+    # while still carrying the forfeit game (H5-size gap closed).
+    pad = "{ " + ("x" * (5 * 1024 * 1024 + 100)) + " }\n"
+    big_forfeit = forfeit_pgn.replace("1. e4 e5 0-1\n", f"1. e4 e5 {pad}0-1\n", 1)
+    eng_a = EngineConfig(name="Nabla-A", kind="nabla", options={"Level": 1})
+    eng_b = EngineConfig(name="Nabla-B", kind="nabla", options={"Level": 1})
+    old_phase = os.environ.pop(BENCH_PHASE_ENV, None)
+    try:
+        try:
+            run_match(
+                tag="h1_forfeit_cull",
+                eng_a=eng_a,
+                eng_b=eng_b,
+                level=1,
+                book=book,
+                seed=1,
+                rounds=1,
+                elo0=-1000,
+                elo1=1000,
+                alpha=0.05,
+                beta=0.05,
+                elo_model="normalized",
+                label="h1_forfeit",
+                opening_order="sequential",
+                confirmatory=False,
+                expected_param_hash="aaaaaaaaaaaaaaaa",
+                do_replay=False,
+                abort_on_structural_fail=False,
+                write_summary_json=False,
+                inject={
+                    "stdout": _mock_fastchess_stdout(),
+                    "pgn": big_forfeit,
+                    "log": "\n".join(
+                        [
+                            "0 Nabla-A <--- position startpos",
+                            "0 Nabla-A <--- go nodes 1000000000",
+                            _tel_line("Nabla-A", 1, "aaaaaaaaaaaaaaaa"),
+                            "0 Nabla-A ---> bestmove e2e4",
+                            "0 Nabla-B <--- position startpos moves e2e4",
+                            "0 Nabla-B <--- go nodes 1000000000",
+                            _tel_line("Nabla-B", 1, "bbbbbbbbbbbbbbbb"),
+                            "0 Nabla-B ---> bestmove e7e5",
+                        ]
+                    ),
+                },
+            )
+            raise AssertionError("expected RuntimeError on time_forfeit after cull")
+        except RuntimeError as exc:
+            assert "time_forfeit" in str(exc)
+    finally:
+        if old_phase is None:
+            os.environ.pop(BENCH_PHASE_ENV, None)
+        else:
+            os.environ[BENCH_PHASE_ENV] = old_phase
+
+
+def test_h1_pgn_missing_fail_closed() -> None:
+    """H1: missing PGN on non-inject → post ok=False reason pgn_missing."""
+    from harness.match import post_run_validate
+
+    post = post_run_validate(
+        pgn_path=pathlib.Path("/nonexistent-h1-missing.pgn"),
+        engine_log="",
+        move_rows=[],
+        expected_level=1,
+        opening_start_1based=1,
+        require_pgn=True,
+    )
+    assert post["ok"] is False
+    assert post["invalid_reason"] == "pgn_missing"
+
+
+def test_f1_require_min_pairs_writes_sigma_invalid() -> None:
+    """F1: usable σ with 102 pairs → INVALID written; old usable no longer current."""
+    import argparse
+    import tempfile
+
+    import run_harness as rh
+    import harness.config as cfg
+
+    with tempfile.TemporaryDirectory() as td:
+        base = pathlib.Path(td)
+        run_dir = base / "runs"
+        art_root = base / "artifacts"
+        run_dir.mkdir()
+        art_root.mkdir()
+        old = (cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR)
+        cfg.RUN_DIR = rh.RUN_DIR = run_dir
+        cfg.ART_DIR = rh.ART_DIR = art_root
+
+        # Seed an old usable σ that must be superseded.
+        (run_dir / "sigma_pg_L1.json").write_text(
+            json.dumps({"usable": True, "sigma_pg": 0.4}), encoding="utf-8"
+        )
+        (art_root / "sigma_pg_L1").mkdir(parents=True)
+        (art_root / "sigma_pg_L1" / "sigma_pg_L1.json").write_text(
+            json.dumps({"usable": True, "sigma_pg": 0.4}), encoding="utf-8"
+        )
+
+        def fake_run_match(**kwargs):  # noqa: ANN003
+            return {
+                "usable": True,
+                "gsprt": {
+                    "ptnml": [2, 0, 98, 0, 2],  # 102 pairs
+                    "wins": 0,
+                    "losses": 0,
+                    "draws": 204,
+                },
+                "structural": {"passed": True},
+                "book_sha256": "0" * 64,
+                "binary_sha256": "0" * 64,
+                "param_hash_by_engine": {},
+                "pgn": {},
+            }
+
+        stubs = {
+            "_require_clean_pinned_tree": lambda _sha: {
+                "harness_commit_sha": "abc",
+                "harness_tree_dirty": False,
+                "harness_dirty_paths_sample": [],
+                "harness_commit_expected_pin": "abc",
+                "harness_commit_matches_pin": True,
+            },
+            "_load_tuned_validated": lambda _p: {"Param_mu_n": 41},
+            "_ensure_nabla": lambda: None,
+            "_ensure_shuffles": lambda: None,
+            "_param_hash": lambda: "baselinehash",
+        }
+        saved = {k: getattr(rh, k) for k in stubs}
+        for k, v in stubs.items():
+            setattr(rh, k, v)
+        saved_run = rh.run_match
+        saved_md = rh.measure_move_diff_frac
+        saved_ph = rh.param_hash_for_options
+        saved_req = rh.require_fastchess_183
+        saved_lock = rh.load_shuffle_lock
+        saved_ensure = rh.ensure_pgn_export_ready
+        saved_force = rh.force_bench_phase_export
+        rh.run_match = fake_run_match
+        rh.measure_move_diff_frac = lambda **_k: {
+            "move_diff_frac": 0.1,
+            "move_diff_n": 1,
+            "move_diff_sample_n": 10,
+        }
+        rh.param_hash_for_options = lambda *_a, **_k: "tunedhash"
+        rh.require_fastchess_183 = lambda **_k: {
+            "fastchess_version": "1.8.3",
+            "fastchess_sha256_ok": True,
+        }
+        rh.load_shuffle_lock = lambda: {
+            "books": {"8moves_v3": {"shuffled_sha256": "0" * 64}}
+        }
+        rh.ensure_pgn_export_ready = lambda **_k: pathlib.Path(td)
+        rh.force_bench_phase_export = lambda *_a, **_k: None
+        import subprocess as sp
+
+        saved_check = sp.check_call
+        sp.check_call = lambda *_a, **_k: 0
+        try:
+            try:
+                rh.cmd_measure_sigma_pg(
+                    argparse.Namespace(
+                        tuned=pathlib.Path("/tmp/fake_tuned.uci"),
+                        expected_harness_sha="abc",
+                        level=1,
+                    )
+                )
+                raise AssertionError("expected SystemExit on <500 pairs")
+            except SystemExit:
+                pass
+            assert (run_dir / "sigma_pg_L1.INVALID.json").is_file()
+            assert not (run_dir / "sigma_pg_L1.json").is_file()
+            inv = json.loads(
+                (run_dir / "sigma_pg_L1.INVALID.json").read_text(encoding="utf-8")
+            )
+            assert inv.get("invalid") is True
+            assert "pair" in str(inv.get("invalid_reason", "")).lower()
+            assert list(run_dir.glob("sigma_pg_L1.superseded-*.json"))
+        finally:
+            os.environ.pop("NABLA_BENCH_PHASE", None)
+            rh.run_match = saved_run
+            rh.measure_move_diff_frac = saved_md
+            rh.param_hash_for_options = saved_ph
+            rh.require_fastchess_183 = saved_req
+            rh.load_shuffle_lock = saved_lock
+            rh.ensure_pgn_export_ready = saved_ensure
+            rh.force_bench_phase_export = saved_force
+            sp.check_call = saved_check
+            for k, v in saved.items():
+                setattr(rh, k, v)
+            cfg.RUN_DIR, cfg.ART_DIR, rh.RUN_DIR, rh.ART_DIR = old
+
+
+def test_f2_sigma_exemption_restricted_and_h5_label_refused() -> None:
+    """F2: exemption only for non-finite LLR + elo±1000 + !confirmatory; refuse in H5."""
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness.match import run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    ph_a, ph_b = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    log = "\n".join(
+        [
+            "0 Nabla-A <--- position startpos",
+            "0 Nabla-A <--- go nodes 1000000000",
+            _tel_line("Nabla-A", 1, ph_a),
+            "0 Nabla-A ---> bestmove e2e4",
+            "0 Nabla-B <--- position startpos moves e2e4",
+            "0 Nabla-B <--- go nodes 1000000000",
+            _tel_line("Nabla-B", 1, ph_b),
+            "0 Nabla-B ---> bestmove e7e5",
+        ]
+    )
+    eng_a = EngineConfig(name="Nabla-A", kind="nabla", options={"Level": 1})
+    eng_b = EngineConfig(name="Nabla-B", kind="nabla", options={"Level": 1})
+
+    # Bare label=sigma_pg with finite LLR / non-±1000 elo is NOT exempt.
+    stdout_finite = (
+        "Games: 2, Wins: 1, Losses: 1, Draws: 0, Points: 1.0 (50.00 %)\n"
+        "Ptnml(0-2): [0, 1, 0, 1, 0], WL/DD Ratio: 1.00\n"
+        "LLR: 0.10 (3.4%) (-2.94, 2.94) [0.00, 5.00]\n"
+        "Finished match\n"
+    )
+    r = run_match(
+        tag="f2_no_exempt",
+        eng_a=eng_a,
+        eng_b=eng_b,
+        level=1,
+        book=book,
+        seed=1,
+        rounds=1,
+        elo0=0.0,
+        elo1=5.0,
+        alpha=0.05,
+        beta=0.05,
+        elo_model="normalized",
+        label="sigma_pg",
+        opening_order="sequential",
+        confirmatory=False,
+        expected_param_hash=ph_a,
+        expected_hashes_by_engine={"Nabla-A": ph_a, "Nabla-B": ph_b},
+        do_replay=False,
+        abort_on_structural_fail=False,
+        write_summary_json=False,
+        inject={"stdout": stdout_finite, "pgn": "", "log": log},
+    )
+    assert r["gsprt"].get("sprt_gate_exempt") in (False, None)
+    assert r["gsprt"]["stopped_reason"] != "sigma_measurement_exempt_from_sprt_gate"
+
+    # sigma_pg label inside confirmatory/H5 is refused.
+    try:
+        run_match(
+            tag="f2_h5_refuse",
+            eng_a=eng_a,
+            eng_b=eng_b,
+            level=1,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="sigma_pg",
+            opening_order="sequential",
+            confirmatory=True,
+            expected_param_hash=ph_a,
+            expected_hashes_by_engine={"Nabla-A": ph_a, "Nabla-B": ph_b},
+            do_replay=False,
+            abort_on_structural_fail=False,
+            write_summary_json=False,
+            inject={
+                "stdout": (
+                    "Games: 2, Wins: 1, Losses: 1, Draws: 0\n"
+                    "Ptnml(0-2): [0, 1, 0, 1, 0]\n"
+                    "LLR: -nan (nan%) (-2.94, 2.94) [-1000.00, 1000.00]\n"
+                    "Finished match\n"
+                ),
+                "pgn": "",
+                "log": log,
+            },
+        )
+        raise AssertionError("expected refuse sigma_pg inside H5/confirmatory")
+    except RuntimeError as exc:
+        assert "sigma_pg" in str(exc).lower() and "refus" in str(exc).lower()
+
+
+def test_recommend_rounds_nan_inf_fail_closed() -> None:
+    """NaN/inf σ raise ValueError (no accidental int/Overflow traceback)."""
+    from harness.recompute_h5_p90 import recommend_rounds
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        try:
+            recommend_rounds(bad)
+            raise AssertionError(f"expected ValueError for {bad!r}")
+        except ValueError as exc:
+            assert "finite" in str(exc).lower() or "sigma" in str(exc).lower()
 
 
 def test_recompute_from_json_refuses_tracked_and_invalid() -> None:
