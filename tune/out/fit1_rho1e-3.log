@@ -1,0 +1,24 @@
+START 2026-12-08T14:42:54Z
+rustc: rustc 1.97.0 (2d8144b78 2026-07-07)
+nproc=4 RAYON_NUM_THREADS=
+fit init=tune/configs/v0_1_params.json hash=c3deee9880eb64dc k=0.56354966 rho=0.001 floors=true active=46 train_n=899984 grad_n=100000 fix={}
+  iter   1: train=0.17765131 val=0.17863461 wall_s=10.013 s/iter=10.013 iter_wall=10.013 cpu_s=37.010
+  iter   5: train=0.17628940 val=0.17719712 wall_s=46.632 s/iter=9.326 iter_wall=9.252 cpu_s=171.500
+  iter  10: train=0.17501508 val=0.17583441 wall_s=93.605 s/iter=9.361 iter_wall=9.378 cpu_s=344.630
+  iter  20: train=0.17429041 val=0.17505983 wall_s=186.087 s/iter=9.304 iter_wall=8.983 cpu_s=685.270
+  iter  25: train=0.17394469 val=0.17474598 wall_s=232.268 s/iter=9.291 iter_wall=8.837 cpu_s=855.390
+PROGRESS_WRITTEN tune/out/fit1_rho1e-3_progress.json
+PROGRESS_PUSH_FAILED: Command '['git', 'add', 'tune/out/fit1_rho1e-3_progress.json']' returned non-zero exit status 1.
+  iter  30: train=0.17374823 val=0.17457423 wall_s=276.894 s/iter=9.230 iter_wall=8.888 cpu_s=1019.440
+  iter  40: train=0.17351740 val=0.17435493 wall_s=365.717 s/iter=9.143 iter_wall=8.835 cpu_s=1346.300
+  iter  50: train=0.17332482 val=0.17418403 wall_s=453.917 s/iter=9.078 iter_wall=8.809 cpu_s=1670.800
+  iter  60: train=0.17320441 val=0.17408550 wall_s=542.736 s/iter=9.046 iter_wall=8.873 cpu_s=1996.550
+  iter  70: train=0.17312326 val=0.17401121 wall_s=632.863 s/iter=9.041 iter_wall=10.029 cpu_s=2328.060
+  iter  80: train=0.17305737 val=0.17395362 wall_s=721.799 s/iter=9.022 iter_wall=8.868 cpu_s=2654.800
+  iter  90: train=0.17301596 val=0.17391553 wall_s=810.754 s/iter=9.008 iter_wall=8.891 cpu_s=2982.150
+  iter 100: train=0.17298553 val=0.17388953 wall_s=900.483 s/iter=9.005 iter_wall=8.928 cpu_s=3311.600
+  iter 110: train=0.17296348 val=0.17387071 wall_s=989.945 s/iter=9.000 iter_wall=8.927 cpu_s=3640.020
+  iter 120: train=0.17294984 val=0.17385976 wall_s=1079.295 s/iter=8.994 iter_wall=8.952 cpu_s=3968.210
+  iter 130: train=0.17293947 val=0.17385104 wall_s=1168.784 s/iter=8.991 iter_wall=9.005 cpu_s=4296.350
+  iter 140: train=0.17293221 val=0.17384458 wall_s=1259.819 s/iter=8.999 iter_wall=9.116 cpu_s=4630.500
+ABORTED by PL ruling 20:33 IST; not a result 2026-12-08T15:04:13Z
