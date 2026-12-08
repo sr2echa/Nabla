@@ -1,8 +1,9 @@
 //! Texel tuner v2.1 for Nabla energy coefficients.
 //!
 //! Table-driven knobs, f64 Brier loss, analytic/FD gradients, Hessian
-//! gauge-fixing, Adam + ρ screen. Prints a Rust diff for `Params::default`
-//! and writes `tune/out/params.json`; never edits `params.rs`.
+//! gauge-fixing, Adam + ρ screen, collapse-guard triggers. Prints a Rust
+//! diff for `Params::default` and writes `tune/out/params.json`; never edits
+//! `params.rs`.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -12,11 +13,16 @@ use std::process;
 
 use nabla_core::{Params, evaluate};
 use nabla_tune::adam::{self, AdamResult};
-use nabla_tune::dataset::{load_epd, load_suite, materialize_dataset};
+use nabla_tune::dataset::{
+    self, DEFAULT_SUITE_SIZE, load_epd, load_suite, load_suite_epd, materialize_dataset,
+};
 use nabla_tune::grad::{self, gradient_gate};
 use nabla_tune::hessian::{self, gauge_fix};
 use nabla_tune::loss::{EVAL_L1, Sample, fit_scale, mse, project};
 use nabla_tune::table;
+use nabla_tune::triggers::{
+    CollapseReport, material_ordering_ok, print_trigger_table, round_params, run_collapse_guard,
+};
 use serde_json::json;
 
 const DEFAULT_SEED: u64 = 20261208;
@@ -42,6 +48,10 @@ fn main() {
     let mut max_iters = adam::MAX_ITERS;
     let mut grad_subsample = DEFAULT_GRAD_SUBSAMPLE;
     let mut hessian_subsample = DEFAULT_HESSIAN_SUBSAMPLE;
+    let mut exclusions: Option<PathBuf> = None;
+    let mut suite_pool: Option<PathBuf> = None;
+    let mut suite_size: usize = DEFAULT_SUITE_SIZE;
+    let mut decision_suite: Option<PathBuf> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -67,6 +77,16 @@ fn main() {
             "--sample-size" => {
                 let _ = need(&mut args, "--sample-size");
             }
+            "--exclusions" => exclusions = Some(PathBuf::from(need(&mut args, "--exclusions"))),
+            "--suite-pool" => suite_pool = Some(PathBuf::from(need(&mut args, "--suite-pool"))),
+            "--suite-size" => {
+                suite_size = need(&mut args, "--suite-size")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--suite-size requires usize"));
+            }
+            "--decision-suite" => {
+                decision_suite = Some(PathBuf::from(need(&mut args, "--decision-suite")));
+            }
             "--verify-twice" => verify_twice = true,
             "--max-iters" => {
                 max_iters = need(&mut args, "--max-iters")
@@ -86,10 +106,11 @@ fn main() {
             "--help" | "-h" => {
                 println!(
                     "Usage:\n  \
-                     nabla-tune --train T --val V [--test T] [--out-dir DIR]\n  \
+                     nabla-tune --train T --val V [--test T] [--out-dir DIR] [--decision-suite EPD]\n  \
                      nabla-tune --suite DIR [--out-dir DIR]\n  \
                      nabla-tune --epd SAMPLE [--verify-twice]\n  \
-                     nabla-tune --materialize-dataset --candidates C --out-dir DIR"
+                     nabla-tune --materialize-dataset --candidates C --out-dir DIR \\\n    \
+                       [--exclusions FENS] [--suite-pool CANDS] [--suite-size N]"
                 );
                 return;
             }
@@ -107,7 +128,15 @@ fn main() {
         } else {
             out_dir
         };
-        let man = materialize_dataset(&c, &dest, seed, target_quiet);
+        let man = materialize_dataset(
+            &c,
+            &dest,
+            seed,
+            target_quiet,
+            exclusions.as_deref(),
+            suite_pool.as_deref(),
+            suite_size,
+        );
         println!("{}", serde_json::to_string_pretty(&man).unwrap());
         return;
     }
@@ -160,6 +189,7 @@ fn main() {
         grad_subsample,
         hessian_subsample,
         verify_twice,
+        decision_suite.as_deref(),
     );
 }
 
@@ -173,6 +203,7 @@ fn run_pipeline(
     grad_subsample: usize,
     hessian_subsample: usize,
     verify_twice: bool,
+    decision_suite: Option<&Path>,
 ) {
     let defaults = Params::default();
     let candidates = table::tuned();
@@ -186,6 +217,7 @@ fn run_pipeline(
 
     println!("=== fit logistic scale k ===");
     let mut k = fit_scale(train, &defaults);
+    let k_v01 = k;
     println!("fitted logistic scale k = {k:.8}");
 
     // Gradient gate at v0.1 on 10k.
@@ -345,6 +377,9 @@ fn run_pipeline(
     println!("=== k refit at shipped params ===");
     k = fit_scale(train, &shipped.params);
     println!("refitted k = {k:.8}");
+    let k_fit1 = k;
+    let k_fit2 = fit_scale(train, &diagnostic.params);
+    println!("diagnostic k = {k_fit2:.8}");
 
     let train_after = mse(train, &shipped.params, k);
     let val_after = mse(val, &shipped.params, k);
@@ -371,6 +406,44 @@ fn run_pipeline(
         println!("  {name:<6} {b:.6} -> {a:.6}{flag}");
     }
 
+    // --- Collapse guard (§6) ---
+    let suite_samples = load_decision_suite(decision_suite, out_dir);
+    println!("=== collapse-guard (suite n={}) ===", suite_samples.len());
+    let guard_fit1 = run_collapse_guard(
+        train,
+        val,
+        &suite_samples,
+        &defaults,
+        k_v01,
+        &shipped.params,
+        k_fit1,
+        Some(&chi0_params),
+        "fit1",
+    );
+    print_trigger_table(&guard_fit1);
+
+    let guard_fit2 = run_collapse_guard(
+        train,
+        val,
+        &suite_samples,
+        &defaults,
+        k_v01,
+        &diagnostic.params,
+        k_fit2,
+        None,
+        "fit2",
+    );
+    print_trigger_table(&guard_fit2);
+
+    let stop_ship = guard_fit1.tripped || guard_fit2.tripped;
+    println!("STOP_SHIP={}", if stop_ship { "true" } else { "false" });
+
+    // Round shipped params to 1e-3 grid; re-eval; material ordering.
+    let rounded = round_params(&shipped.params, &active);
+    let val_rounded = mse(val, &rounded, k_fit1);
+    let ordering_ok = material_ordering_ok(&rounded);
+    println!("rounded val MSE={val_rounded:.8}; material_ordering_ok={ordering_ok}");
+
     print_rust_diff(&defaults, &shipped.params, &active, &gauge.frozen);
     write_outputs(
         out_dir,
@@ -394,6 +467,12 @@ fn run_pipeline(
         &term_std_after,
         hessian_subsample,
         grad_subsample,
+        &guard_fit1,
+        &guard_fit2,
+        stop_ship,
+        &rounded,
+        val_rounded,
+        ordering_ok,
     );
 
     if verify_twice {
@@ -428,6 +507,22 @@ fn run_pipeline(
         }
         println!("verify-twice: bit-identical MSE and gradient OK");
     }
+}
+
+fn load_decision_suite(explicit: Option<&Path>, _out_dir: &Path) -> Vec<Sample> {
+    let candidates = [
+        explicit.map(Path::to_path_buf),
+        Some(PathBuf::from("tune/data/suite_1k.epd")),
+        Some(dataset::default_exclusions_path().with_file_name("suite_1k.epd")),
+    ];
+    for path in candidates.into_iter().flatten() {
+        if path.exists() {
+            println!("decision suite: {}", path.display());
+            return load_suite_epd(&path);
+        }
+    }
+    println!("decision suite: none (flip tests skipped / report-only)");
+    Vec::new()
 }
 
 fn term_stds(samples: &[Sample], params: &Params) -> BTreeMap<&'static str, f64> {
@@ -509,6 +604,12 @@ fn write_outputs(
     term_after: &BTreeMap<&str, f64>,
     hessian_subsample: usize,
     grad_subsample: usize,
+    guard_fit1: &CollapseReport,
+    guard_fit2: &CollapseReport,
+    stop_ship: bool,
+    rounded: &Params,
+    val_rounded: f64,
+    ordering_ok: bool,
 ) {
     fs::create_dir_all(out_dir).expect("out dir");
     let new = &shipped.params;
@@ -537,6 +638,10 @@ fn write_outputs(
             }),
         );
     }
+    let mut rounded_map = BTreeMap::new();
+    for name in Params::NAMES {
+        rounded_map.insert(name.to_string(), rounded.get(name).unwrap_or(0.0));
+    }
     let report = json!({
         "k": k,
         "rho": rho,
@@ -560,6 +665,7 @@ fn write_outputs(
             "test_after": test_after,
             "val_chi0": val_chi0,
             "diagnostic_val": diagnostic.best_val,
+            "val_rounded": val_rounded,
         },
         "diagnostic_params_hash": diagnostic.params.hash_hex(),
         "chi0_params_hash": chi0.hash_hex(),
@@ -575,6 +681,17 @@ fn write_outputs(
             "train_mse": t.train_mse,
             "val_mse": t.val_mse,
         })).collect::<Vec<_>>(),
+        "collapse_guard": {
+            "fit1": guard_fit1.report,
+            "fit2": guard_fit2.report,
+            "STOP_SHIP": stop_ship,
+        },
+        "rounded": {
+            "values": rounded_map,
+            "val_mse": val_rounded,
+            "material_ordering_ok": ordering_ok,
+            "param_hash": rounded.hash_hex(),
+        },
     });
     let path = out_dir.join("params.json");
     fs::write(&path, serde_json::to_string_pretty(&report).unwrap() + "\n").expect("write params");

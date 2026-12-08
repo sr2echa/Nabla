@@ -8,3 +8,4 @@ pub mod grad;
 pub mod hessian;
 pub mod loss;
 pub mod table;
+pub mod triggers;

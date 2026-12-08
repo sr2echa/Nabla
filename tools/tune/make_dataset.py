@@ -228,6 +228,7 @@ def extract_month(
 
 
 def materialize(nabla_tune: Path, candidates: Path, out_dir: Path) -> dict:
+    exclusions = out_dir / "exclusion_fens.txt"
     cmd = [
         str(nabla_tune),
         "--materialize-dataset",
@@ -244,6 +245,8 @@ def materialize(nabla_tune: Path, candidates: Path, out_dir: Path) -> dict:
         "--suite-size",
         "1000",
     ]
+    if exclusions.exists():
+        cmd.extend(["--exclusions", str(exclusions)])
     print("running:", " ".join(cmd), flush=True)
     subprocess.check_call(cmd)
     with (out_dir / "manifest_partial.json").open() as f:

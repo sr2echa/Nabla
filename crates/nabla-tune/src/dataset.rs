@@ -1,9 +1,9 @@
-//! Dataset materialisation: quiet filter, Zobrist dedupe, game split.
+//! Dataset materialisation: quiet filter, Zobrist dedupe, game split, suite.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nabla_core::board::{self, hash};
 use nabla_core::select::qsearch_eval;
@@ -14,6 +14,9 @@ use shakmaty::fen::Fen;
 use shakmaty::{CastlingMode, Chess, Position};
 
 use crate::loss::{EVAL_L1, Sample};
+
+pub const DEFAULT_SUITE_SIZE: usize = 1000;
+pub const DEFAULT_SUITE_SEED: u64 = 20261208;
 
 pub fn is_truly_quiet(pos: &Chess, params: &Params) -> bool {
     if pos.is_check() {
@@ -30,6 +33,34 @@ struct Cand {
     game_id: String,
     zobrist: u64,
     phi: f32,
+}
+
+/// Default path to committed exclusion FENs (relative to this crate).
+pub fn default_exclusions_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tune/data/exclusion_fens.txt")
+}
+
+/// Load FENs (one per line, optional `; …` suffix) and return their Zobrist keys.
+pub fn load_exclusion_zobrist(path: &Path) -> HashSet<u64> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!("read exclusions {}: {e}", path.display());
+    });
+    let mut out = HashSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let fen_part = trimmed.split(';').next().unwrap_or("").trim();
+        let Ok(fen) = Fen::from_ascii(fen_part.as_bytes()) else {
+            continue;
+        };
+        let Ok(pos) = fen.into_position::<Chess>(CastlingMode::Standard) else {
+            continue;
+        };
+        out.insert(hash(&pos));
+    }
+    out
 }
 
 /// Load a frozen labelled EPD (`fen; result[; game_id…]`). Does **not** re-filter quietness.
@@ -54,6 +85,39 @@ pub fn load_epd(path: &str) -> Vec<Sample> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let Ok(fen) = Fen::from_ascii(fen_part.trim().as_bytes()) else {
+            continue;
+        };
+        let Ok(pos) = fen.into_position::<Chess>(CastlingMode::Standard) else {
+            continue;
+        };
+        out.push(Sample {
+            pos,
+            result,
+            game_id,
+        });
+    }
+    out
+}
+
+/// Load a decision-suite EPD: `fen` or `fen; result[; game_id]`.
+pub fn load_suite_epd(path: &Path) -> Vec<Sample> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!("read suite {}: {e}", path.display());
+    });
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(';').collect();
+        let fen_part = parts[0].trim();
+        let result = parts.get(1).and_then(|p| parse_result(p)).unwrap_or(0.5);
+        let game_id = parts
+            .get(2)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Ok(fen) = Fen::from_ascii(fen_part.as_bytes()) else {
             continue;
         };
         let Ok(pos) = fen.into_position::<Chess>(CastlingMode::Standard) else {
@@ -133,6 +197,13 @@ fn write_epd(path: &Path, rows: &[(String, f32, String)]) {
     }
 }
 
+fn write_suite_epd(path: &Path, rows: &[(String, f32)]) {
+    let mut f = File::create(path).expect("create suite epd");
+    for (fen, r) in rows {
+        writeln!(f, "{fen}; {r}").expect("write");
+    }
+}
+
 fn wdl_balance(rows: &[(String, f32, String)]) -> Value {
     let mut w = 0usize;
     let mut d = 0usize;
@@ -171,13 +242,176 @@ fn phi_buckets(phis: &[f32]) -> Value {
     })
 }
 
+fn xorshift(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+/// Sample `n` indices without replacement (or all if fewer), deterministic.
+fn sample_indices(n_pool: usize, n: usize, seed: u64) -> Vec<usize> {
+    let mut idxs: Vec<usize> = (0..n_pool).collect();
+    let mut state = seed | 1;
+    for i in (1..idxs.len()).rev() {
+        let j = (xorshift(&mut state) as usize) % (i + 1);
+        idxs.swap(i, j);
+    }
+    idxs.truncate(n.min(n_pool));
+    idxs
+}
+
+struct DedupAcc {
+    fen: String,
+    game_id: String,
+    zobrist: u64,
+    phi: f32,
+    sum_result: f32,
+    count: u32,
+}
+
+/// Global Zobrist dedupe: mean label, first `game_id` in file order.
+fn dedupe_mean(quiet: Vec<Cand>) -> Vec<Cand> {
+    let mut order: Vec<u64> = Vec::new();
+    let mut map: HashMap<u64, DedupAcc> = HashMap::new();
+    for c in quiet {
+        if let Some(acc) = map.get_mut(&c.zobrist) {
+            acc.sum_result += c.result;
+            acc.count += 1;
+        } else {
+            order.push(c.zobrist);
+            map.insert(
+                c.zobrist,
+                DedupAcc {
+                    fen: c.fen,
+                    game_id: c.game_id,
+                    zobrist: c.zobrist,
+                    phi: c.phi,
+                    sum_result: c.result,
+                    count: 1,
+                },
+            );
+        }
+    }
+    order
+        .into_iter()
+        .map(|z| {
+            let a = map.remove(&z).expect("dedupe key");
+            Cand {
+                fen: a.fen,
+                result: a.sum_result / a.count as f32,
+                game_id: a.game_id,
+                zobrist: a.zobrist,
+                phi: a.phi,
+            }
+        })
+        .collect()
+}
+
+fn load_suite_pool(path: &Path) -> Vec<(String, f32, String)> {
+    let file =
+        File::open(path).unwrap_or_else(|e| panic!("open suite pool {}: {e}", path.display()));
+    let reader = BufReader::new(file);
+    let mut out = Vec::new();
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(';').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let fen = parts[0].trim().to_string();
+        let Some(result) = parse_result(parts[1]) else {
+            continue;
+        };
+        let game_id = parts[2].trim().to_string();
+        if fen.is_empty() || game_id.is_empty() {
+            continue;
+        }
+        out.push((fen, result, game_id));
+    }
+    out
+}
+
+fn build_suite_1k(
+    out_dir: &Path,
+    val: &[(String, f32, String)],
+    val_g: &HashSet<String>,
+    suite_pool: Option<&Path>,
+    suite_size: usize,
+) -> Value {
+    let suite_path = out_dir.join("suite_1k.epd");
+    if let Some(pool_path) = suite_pool {
+        let pool = load_suite_pool(pool_path);
+        let filtered: Vec<(String, f32)> = pool
+            .into_iter()
+            .filter(|(_, _, gid)| val_g.contains(gid))
+            .map(|(fen, r, _)| (fen, r))
+            .collect();
+        let idxs = sample_indices(filtered.len(), suite_size, DEFAULT_SUITE_SEED);
+        let rows: Vec<(String, f32)> = idxs.iter().map(|&i| filtered[i].clone()).collect();
+        write_suite_epd(&suite_path, &rows);
+        json!({
+            "path": suite_path.display().to_string(),
+            "n": rows.len(),
+            "requested": suite_size,
+            "pool": pool_path.display().to_string(),
+            "pool_in_val_games": filtered.len(),
+            "source": "suite_pool",
+            "seed": DEFAULT_SUITE_SEED,
+            "stopgap": false,
+        })
+    } else {
+        // Stopgap: sample from val quiet EPDs.
+        let idxs = sample_indices(val.len(), suite_size, DEFAULT_SUITE_SEED);
+        let rows: Vec<(String, f32)> = idxs.iter().map(|&i| (val[i].0.clone(), val[i].1)).collect();
+        write_suite_epd(&suite_path, &rows);
+        json!({
+            "path": suite_path.display().to_string(),
+            "n": rows.len(),
+            "requested": suite_size,
+            "source": "val_quiet_stopgap",
+            "seed": DEFAULT_SUITE_SEED,
+            "stopgap": true,
+            "note": "suite sampled from quiet val EPDs; provide --suite-pool for midgame non-quiet positions",
+        })
+    }
+}
+
 pub fn materialize_dataset(
     candidates_path: &Path,
     out_dir: &Path,
     seed: u64,
     target_quiet: usize,
+    exclusions_path: Option<&Path>,
+    suite_pool: Option<&Path>,
+    suite_size: usize,
 ) -> Value {
     let params = Params::default();
+    let excl_path = exclusions_path
+        .map(Path::to_path_buf)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let d = default_exclusions_path();
+            d.exists().then_some(d)
+        });
+    let excluded = excl_path
+        .as_ref()
+        .map(|p| {
+            let s = load_exclusion_zobrist(p);
+            println!(
+                "exclusions loaded from {}: {} zobrist keys",
+                p.display(),
+                s.len()
+            );
+            s
+        })
+        .unwrap_or_default();
+
     let file = File::open(candidates_path).expect("open candidates");
     let reader = BufReader::new(file);
     let raw_lines: Vec<String> = reader
@@ -211,10 +445,13 @@ pub fn materialize_dataset(
                 let Ok(pos) = fen_parsed.into_position::<Chess>(CastlingMode::Standard) else {
                     continue;
                 };
+                let zobrist = hash(&pos);
+                if excluded.contains(&zobrist) {
+                    continue;
+                }
                 if !is_truly_quiet(&pos, &params) {
                     continue;
                 }
-                let zobrist = hash(&pos);
                 let phi = board::phase(pos.board());
                 slot.push(Cand {
                     fen: fen.to_string(),
@@ -230,23 +467,21 @@ pub fn materialize_dataset(
     for mut c in chunk_outs {
         quiet.append(&mut c);
     }
-    println!("quiet after is_truly_quiet: {}", quiet.len());
-    let quiet_before_cap = quiet.len();
-    if quiet.len() > target_quiet {
-        quiet.truncate(target_quiet);
+    println!("quiet after is_truly_quiet (+ exclusions): {}", quiet.len());
+    let quiet_before_dedupe = quiet.len();
+
+    let mut deduped = dedupe_mean(quiet);
+    println!(
+        "after global zobrist dedupe (mean label, first game_id): {}",
+        deduped.len()
+    );
+    let quiet_before_cap = deduped.len();
+    if deduped.len() > target_quiet {
+        deduped.truncate(target_quiet);
     }
     let stopping = format!(
-        "kept min(quiet, target_quiet={target_quiet}); quiet_before_cap={quiet_before_cap}"
+        "kept min(deduped, target_quiet={target_quiet}); quiet_before_dedupe={quiet_before_dedupe}; deduped_before_cap={quiet_before_cap}"
     );
-
-    let mut seen = HashSet::new();
-    let mut deduped = Vec::new();
-    for c in quiet {
-        if seen.insert(c.zobrist) {
-            deduped.push(c);
-        }
-    }
-    println!("after global zobrist dedupe: {}", deduped.len());
 
     let game_ids: Vec<String> = deduped.iter().map(|c| c.game_id.clone()).collect();
     let (train_g, val_g, test_g) = split_games(&game_ids, seed);
@@ -292,6 +527,8 @@ pub fn materialize_dataset(
     write_epd(&out_dir.join("val.epd"), &val);
     write_epd(&out_dir.join("test.epd"), &test);
 
+    let suite_meta = build_suite_1k(out_dir, &val, &val_g, suite_pool, suite_size);
+
     let all_phi: Vec<f32> = train_phi
         .iter()
         .chain(val_phi.iter())
@@ -302,15 +539,17 @@ pub fn materialize_dataset(
     let manifest = json!({
         "counts": {
             "candidates": raw_lines.len(),
-            "quiet_raw": quiet_before_cap,
-            "all_quiet_deduped": deduped.len(),
+            "quiet_raw": quiet_before_dedupe,
+            "all_quiet_deduped": quiet_before_cap,
             "train": train.len(),
             "val": val.len(),
             "test": test.len(),
             "games_train": train_g.len(),
             "games_val": val_g.len(),
             "games_test": test_g.len(),
+            "exclusions": excluded.len(),
         },
+        "exclusions_path": excl_path.as_ref().map(|p| p.display().to_string()),
         "wdl": {
             "train": wdl_balance(&train),
             "val": wdl_balance(&val),
@@ -322,9 +561,11 @@ pub fn materialize_dataset(
             "val": phi_buckets(&val_phi),
             "test": phi_buckets(&test_phi),
         },
+        "suite_1k": suite_meta,
         "stopping_rule_quiet": stopping,
         "seed": seed,
         "target_quiet": target_quiet,
+        "dedupe": "zobrist global; mean label; first game_id in file order",
     });
 
     let man_path = out_dir.join("manifest_partial.json");
