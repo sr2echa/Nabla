@@ -35,3 +35,17 @@ def sigma_pg_from_ptnml(ptnml: Sequence[int]) -> dict:
 def require_min_pairs(ptnml: Sequence[int], min_pairs: int = 500) -> None:
     if sum(ptnml) < min_pairs:
         raise RuntimeError(f"need ≥{min_pairs} pairs for σ_pg; got {sum(ptnml)}")
+
+
+def sigma_spread_ok(ptnml: Sequence[int], *, sigma_pg: float | None = None) -> tuple[bool, str]:
+    """Usable σ requires σ_pg > 0 and ≥2 occupied pentanomial bins."""
+    occupied = sum(1 for c in ptnml if c > 0)
+    if sigma_pg is None:
+        sigma_pg = float(sigma_pg_from_ptnml(ptnml)["sigma_pg"])
+    if sigma_pg <= 0 or occupied < 2:
+        return (
+            False,
+            f"sigma_pg spread insufficient: sigma_pg={sigma_pg}, "
+            f"occupied_ptnml_bins={occupied} (need sigma_pg>0 and ≥2 occupied bins)",
+        )
+    return True, ""

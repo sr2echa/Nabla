@@ -670,7 +670,7 @@ def test_fastchess_version_gate_fake_binary() -> None:
 
 
 def test_fastchess_version_token_rejects_substring_fakes() -> None:
-    """Evaluator: '11.8.3', '1.8.30', 'not fastchess 1.8.3' must not pass."""
+    """Evaluator: substring / suffix fakes must not pass; real line must."""
     from harness.config import parse_fastchess_version_token, require_fastchess_183
     import tempfile
 
@@ -681,6 +681,9 @@ def test_fastchess_version_token_rejects_substring_fakes() -> None:
         "fastchess 1.8.30",
         "not fastchess 1.8.3",
         "fastchess 11.8.3",
+        "fastchess 1.8.3.1",
+        "fastchess 1.8.3-rc1",
+        "fastchess alpha 1.8.3-rc1 compiled for ubuntu",
     ):
         tok = parse_fastchess_version_token(fake_line)
         assert tok != "1.8.3", fake_line
@@ -691,6 +694,8 @@ def test_fastchess_version_token_rejects_substring_fakes() -> None:
             "fastchess alpha 11.8.3 compiled for ubuntu",
             "fastchess 1.8.30",
             "not fastchess 1.8.3",
+            "fastchess 1.8.3.1",
+            "fastchess 1.8.3-rc1",
         )
     ):
         fake = td / f"fc_{i}"
@@ -826,6 +831,98 @@ def test_json_top_level_param_beside_params_wrapper_refused() -> None:
         assert "params" in str(exc).lower() and "wrapper" in str(exc).lower()
 
 
+def test_json_non_param_beside_params_wrapper_refused() -> None:
+    import tempfile
+
+    from harness.tuned import discover_param_catalog, load_tuned_param_options
+
+    cat = discover_param_catalog()
+    td = pathlib.Path(tempfile.mkdtemp())
+    p = td / "note.json"
+    p.write_text(
+        '{"params": {"Param_chi": 351}, "note": "x"}\n',
+        encoding="utf-8",
+    )
+    try:
+        load_tuned_param_options(p, catalog=cat)
+        raise AssertionError("expected refuse for note beside params wrapper")
+    except RuntimeError as exc:
+        assert "note" in str(exc).lower() or "wrapper" in str(exc).lower()
+
+
+def test_sigma_zero_spread_is_invalid() -> None:
+    from harness.sigma_pg import sigma_pg_from_ptnml, sigma_spread_ok
+
+    mid = [0, 0, 500, 0, 0]
+    stats = sigma_pg_from_ptnml(mid)
+    ok, reason = sigma_spread_ok(mid, sigma_pg=stats["sigma_pg"])
+    assert not ok
+    assert "occupied" in reason or "sigma_pg" in reason
+    assert stats["sigma_pg"] == 0.0
+
+    spread = [50, 0, 400, 0, 50]
+    stats2 = sigma_pg_from_ptnml(spread)
+    ok2, _ = sigma_spread_ok(spread, sigma_pg=stats2["sigma_pg"])
+    assert ok2
+    assert stats2["sigma_pg"] > 0
+
+
+def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
+    """σ dry path: regenerating book_disjoint must not dirty tracked files."""
+    import subprocess
+
+    from harness import check_book_disjoint as cbd
+
+    before = subprocess.check_output(
+        ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
+    )
+    tracked_before = {
+        line[3:].strip().split(" -> ", 1)[-1]
+        for line in before.splitlines()
+        if line and not line.startswith("??")
+    }
+    report = cbd.check()
+    assert report["disjoint"] is True
+    assert not report["primary"].startswith("/")
+    assert (ROOT / "benchmarks" / "harness" / "scratch" / "book_disjoint_check.json").is_file()
+    after = subprocess.check_output(
+        ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
+    )
+    tracked_after = {
+        line[3:].strip().split(" -> ", 1)[-1]
+        for line in after.splitlines()
+        if line and not line.startswith("??")
+    }
+    # No new tracked modifications from the regeneration.
+    assert tracked_after == tracked_before
+
+
+def test_sigma_forbids_allow_fastchess_sha_mismatch_flag() -> None:
+    import run_harness as rh
+
+    p = rh.build_parser()
+    sigma = p._subparsers._group_actions[0].choices["measure-sigma-pg"]
+    h5 = p._subparsers._group_actions[0].choices["run-h5"]
+    ava = p._subparsers._group_actions[0].choices["validate-ava-prime"]
+    exp = p._subparsers._group_actions[0].choices["run-exploratory-nelo"]
+    sigma_opts = [o for a in sigma._actions for o in a.option_strings]
+    h5_opts = [o for a in h5._actions for o in a.option_strings]
+    ava_opts = [o for a in ava._actions for o in a.option_strings]
+    exp_opts = [o for a in exp._actions for o in a.option_strings]
+    assert "--allow-fastchess-sha-mismatch" not in sigma_opts
+    assert "--allow-fastchess-sha-mismatch" not in h5_opts
+    assert "--allow-fastchess-sha-mismatch" in ava_opts
+    assert "--allow-fastchess-sha-mismatch" in exp_opts
+    assert "--min-move-diff-frac" in ava_opts
+    assert "--min-move-diff-frac" not in sigma_opts
+    # A′ requires the frac; σ does not.
+    try:
+        p.parse_args(["validate-ava-prime", "--param", "Param_chi", "--perturb-milli", "1"])
+        raise AssertionError("expected refuse without --min-move-diff-frac")
+    except SystemExit:
+        pass
+
+
 def test_live_uci_required_for_judging() -> None:
     from harness.tuned import discover_param_catalog
 
@@ -866,12 +963,12 @@ def test_sigma_requires_tuned_no_perturb() -> None:
     assert "--perturb-milli" not in flat
     assert "--tuned" in flat
     assert "--expected-harness-sha" in flat
-    assert "--allow-fastchess-sha-mismatch" in flat
+    assert "--allow-fastchess-sha-mismatch" not in flat
     h5_parser = p._subparsers._group_actions[0].choices["run-h5"]
     h5_flat = [o for a in h5_parser._actions for o in a.option_strings]
     assert "--tuned" in h5_flat
     assert "--expected-harness-sha" in h5_flat
-    assert "--allow-fastchess-sha-mismatch" in h5_flat
+    assert "--allow-fastchess-sha-mismatch" not in h5_flat
     exp = p._subparsers._group_actions[0].choices["run-exploratory-nelo"]
     exp_flat = [o for a in exp._actions for o in a.option_strings]
     assert "--tuned" in exp_flat

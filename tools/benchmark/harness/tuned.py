@@ -205,12 +205,13 @@ def load_tuned_param_options(
         if not isinstance(data, dict):
             raise RuntimeError(f"tuned JSON must be an object: {p}")
         if isinstance(data.get("params"), dict):
-            # Refuse a top-level Param_* sitting next to a "params" wrapper.
-            top_params = [k for k in data if str(k).startswith("Param_")]
-            if top_params:
+            # Strict: when a "params" wrapper is present, refuse every other
+            # top-level key (Param_* and non-Param metadata such as "note").
+            extras = [str(k) for k in data if str(k) != "params"]
+            if extras:
                 raise RuntimeError(
-                    f"{p}: refuse top-level Param_* keys {top_params} alongside "
-                    '"params" wrapper — put overrides only inside "params"'
+                    f"{p}: refuse top-level keys {extras} alongside "
+                    '"params" wrapper — only "params" is allowed at top level'
                 )
             data = data["params"]
             if not isinstance(data, dict):

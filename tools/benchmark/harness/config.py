@@ -49,8 +49,9 @@ REQUIRED_FASTCHESS_VERSION = "1.8.3"
 # Real fastchess --version line looks like:
 #   fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)
 # Capture the version token exactly; optional "alpha" label is allowed.
+# Token must be exactly X.Y.Z then whitespace or end — reject 1.8.3.1 / 1.8.3-rc1.
 _FASTCHESS_VERSION_RE = re.compile(
-    r"^fastchess(?:\s+alpha)?\s+(?P<ver>\d+\.\d+\.\d+)\b",
+    r"^fastchess(?:\s+alpha)?\s+(?P<ver>\d+\.\d+\.\d+)(?=\s|$)",
     re.IGNORECASE,
 )
 
@@ -97,7 +98,8 @@ def require_fastchess_183(
     """Refuse unless version token is exactly ``1.8.3`` and SHA matches lock.
 
     ``allow_sha_mismatch`` is a documented override for a different-platform
-    build of the same 1.8.3 release; the result records the override.
+    build of the same 1.8.3 release (exploratory / A′ / smoke only — σ and H5
+    must refuse the flag); the result records the override.
     """
     binary = pathlib.Path(bin_path) if bin_path else FASTCHESS
     if not binary.is_file():

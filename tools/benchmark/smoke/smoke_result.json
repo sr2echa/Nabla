@@ -1,0 +1,82 @@
+{
+  "usable": true,
+  "inject_used": false,
+  "fastchess_version": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)",
+  "fastchess": {
+    "games": 8,
+    "wins": 4,
+    "losses": 4,
+    "draws": 0,
+    "ptnml": [
+      0,
+      0,
+      4,
+      0,
+      0
+    ],
+    "fastchess_version": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)",
+    "fastchess_version_token": "1.8.3",
+    "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+    "fastchess_sha256_expected": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+    "fastchess_sha256_ok": true,
+    "fastchess_sha_mismatch_override": false,
+    "fastchess_path": "/agent/repos/Nabla/tools/bench-bin/fastchess",
+    "fastchess_required": "1.8.3"
+  },
+  "param_hash_by_engine": {
+    "Nabla-L1-tuned": [
+      "74cf9f17e8a99489"
+    ],
+    "Nabla-L1-baseline": [
+      "c3deee9880eb64dc"
+    ]
+  },
+  "expected_hashes_by_engine": {
+    "Nabla-L1-baseline": "c3deee9880eb64dc",
+    "Nabla-L1-tuned": "74cf9f17e8a99489"
+  },
+  "gsprt": {
+    "games": 8,
+    "pairs": 4,
+    "wins": 4,
+    "losses": 4,
+    "draws": 0,
+    "ptnml": [
+      0,
+      0,
+      4,
+      0,
+      0
+    ],
+    "score": 0.5,
+    "elo": -0.0,
+    "elo_ci95": [
+      -0.0,
+      0.0
+    ],
+    "llr": null,
+    "llr_undefined": "secular equation requires support straddling zero",
+    "lower_bound": -2.944439,
+    "upper_bound": 2.944439,
+    "decision": "continue",
+    "elo0": -1000,
+    "elo1": 1000,
+    "alpha": 0.05,
+    "beta": 0.05,
+    "elo_model": "normalized",
+    "max_games": 8,
+    "label": "smoke_plumbing",
+    "llr_bounds": [
+      -2.9444389791664403,
+      2.9444389791664403
+    ],
+    "confirmatory": false,
+    "alpha_nominal": 0.05,
+    "alpha_effective": 0.05,
+    "game_screened_builds_k": 1,
+    "stopped_reason": "sprt_continue"
+  },
+  "structural_passed": true,
+  "book": "benchmarks/harness/scratch/smoke/smoke_outside.epd",
+  "note": "plumbing only; outside audit slices; not a measurement"
+}

@@ -3,13 +3,15 @@
 
 Compares normalized FENs (piece placement, side, castling, ep). For PGN books,
 plays out each game's book moves from startpos (or [FEN]) with python-chess.
+
+Regenerated output is written under the gitignored scratch dir with
+repo-relative paths so a σ/H5 preflight never dirties tracked files.
 """
 
 from __future__ import annotations
 
 import json
 import pathlib
-import re
 import sys
 
 import chess
@@ -20,6 +22,17 @@ sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
 from harness.config import BOOK_8MOVES, BOOK_NOOB, RES_DIR, sha256_file  # noqa: E402
 from harness.registration import BOOK_8MOVES_SHA256, BOOK_NOOB_SHA256  # noqa: E402
+
+# Untracked (scratch/ is gitignored). Tracked book_disjoint_check.json is a
+# committed reference only — never overwritten by regeneration.
+OUT_PATH = RES_DIR / "scratch" / "book_disjoint_check.json"
+
+
+def _rel(path: pathlib.Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
 
 
 def _norm_fen(board: chess.Board) -> str:
@@ -65,6 +78,8 @@ def load_positions(path: pathlib.Path) -> set[str]:
 def check(
     primary: pathlib.Path = BOOK_8MOVES,
     second: pathlib.Path = BOOK_NOOB,
+    *,
+    out_path: pathlib.Path | None = None,
 ) -> dict:
     if not primary.exists() or not second.exists():
         raise FileNotFoundError(f"missing {primary} or {second}")
@@ -82,11 +97,11 @@ def check(
     print(f"  {len(b)} positions", file=sys.stderr, flush=True)
     overlap = a & b
     report = {
-        "primary": str(primary),
-        "primary_sha256": sha256_file(primary),
+        "primary": _rel(primary),
+        "primary_sha256": p_sha,
         "primary_n": len(a),
-        "second": str(second),
-        "second_sha256": sha256_file(second),
+        "second": _rel(second),
+        "second_sha256": s_sha,
         "second_n": len(b),
         "overlap_n": len(overlap),
         "disjoint": len(overlap) == 0,
@@ -96,9 +111,9 @@ def check(
             "H5/σ_pg use the shuffled 8moves_v3 partition."
         ),
     }
-    RES_DIR.mkdir(parents=True, exist_ok=True)
-    out = RES_DIR / "book_disjoint_check.json"
-    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    dest = out_path if out_path is not None else OUT_PATH
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
 
@@ -108,8 +123,14 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--primary", type=pathlib.Path, default=BOOK_8MOVES)
     p.add_argument("--second", type=pathlib.Path, default=BOOK_NOOB)
+    p.add_argument(
+        "--out",
+        type=pathlib.Path,
+        default=OUT_PATH,
+        help="untracked output path (default: benchmarks/harness/scratch/...)",
+    )
     args = p.parse_args()
-    report = check(args.primary, args.second)
+    report = check(args.primary, args.second, out_path=args.out)
     print(json.dumps(report, indent=2))
     if not report["disjoint"]:
         raise SystemExit(
