@@ -73,8 +73,10 @@ fastchess 1.8.3 uses an ITP-approximate LLR (error ≈ 6×10⁻⁴) and prints L
 
 | Situation | Verdict |
 | --- | --- |
-| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (every mode). |
-| Round cap reached (finite LLR) | Exact LLR vs bounds only: above upper → H1, below lower → H0, else **inconclusive**. Never accept from a stop print at the cap. |
+| NaN or ±inf LLR from fastchess **or** exact recompute | **INVALID** (every mode; checked before the cap branch). |
+| ΔLLR beyond tolerance, or stop-vs-exact disagreement | **INVALID** (every path, including at the cap). |
+| Any fastchess SPRT stop line at/past the round cap | **INVALID** (anomalous: d7b47e8 cannot fire a stop at the cap). |
+| Round cap reached (finite LLR, no stop) | Exact LLR vs bounds only: above upper → H1, below lower → H0, else **inconclusive**. |
 | Before cap, fastchess `SPRT (…) completed - H0/H1 was accepted` | Follow that stop, unless exact LLR disagrees beyond tolerance → **INVALID**. |
 | Conflicting H0 and H1 stop lines | **INVALID**. |
 | Continue before the cap, no stop | **ERROR/INVALID**. |
@@ -89,14 +91,15 @@ tol = ½ × 10^(−2)  +  6×10⁻⁴  =  0.005 + 0.0006  =  0.0056
 
 Stop-line parser matches only fastchess's own output lines of the form
 `SPRT ([elo0, elo1]) completed - H0|H1 was accepted` — never engine UCI /
-`info string` text. Cap-case evidence: `tools/benchmark/smoke/sprt_cap_evidence/`
-(pinned binary SHA `091bf93d…b31f`). The finite mid-band log
-(`sprt_cap_finite.stdout.txt`, `-rounds 16`, logistic `[0,10]`, ptnml with ≥2
-bins, LLR `-0.42` inside `(-2.99, 5.02)`) shows **no** stop line at the cap.
-The earlier NaN log is kept for contrast and does not settle 3d.
+`info string` text. Evidence under `tools/benchmark/smoke/sprt_cap_evidence/`
+(pinned binary SHA `091bf93d…b31f`, each log with `.cmd.txt` / `.meta.json` /
+`.epd`). Finite mid-band: no stop at the cap. Live early-stop log
+(`sprt_stop_early.stdout.txt`) carries a real
+`SPRT ([0.00, 50.00]) completed - H0 was accepted` line.
 
 `recompute-h5-p90 --from-json` accepts only the canonical live name
-`sigma_pg_L1.json` (under `runs/`); refuses `*.superseded-*` and any other name.
+`sigma_pg_L1.json` under the resolved `RUN_DIR` or `artifacts/sigma_pg_L1/`;
+refuses other directories, `*.superseded-*`, and any other name.
 
 ## Primary (confirmatory + sigma)
 

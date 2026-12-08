@@ -1,0 +1,33 @@
+{
+  "log": "sprt_cap_finite.stdout.txt",
+  "purpose": "Finite LLR between bounds at cap with ≥2 occupied ptnml bins — settles 3d",
+  "command_file": "sprt_cap_finite.cmd.txt",
+  "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+  "nabla_sha256": "b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398",
+  "param_hashes": {
+    "Nabla-base": "c3deee9880eb64dc",
+    "Nabla-mu43": "f4470db3bc5af91b"
+  },
+  "epd": {
+    "file": "sprt_cap_finite.epd",
+    "sha256": "61d0357d9a4a46852892cdc9ba4dccad0fe47bc6c27e8a893a70869261a9789f",
+    "source_book": "tools/bench-bin/noob_3moves.epd.shuf",
+    "index_range_1based": [49501, 49532],
+    "n_fens": 32,
+    "note": "outside every registered audit slice"
+  },
+  "sprt": {
+    "elo0": 0,
+    "elo1": 10,
+    "alpha": 0.00625,
+    "beta": 0.05,
+    "model": "logistic",
+    "rounds": 16
+  },
+  "final": {
+    "ptnml": [3, 0, 11, 2, 0],
+    "llr": -0.42,
+    "bounds": [-2.99, 5.02],
+    "sprt_completed_stop_line": false
+  }
+}

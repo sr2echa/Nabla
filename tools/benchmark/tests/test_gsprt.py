@@ -868,10 +868,24 @@ def test_sigma_zero_spread_is_invalid() -> None:
 
 
 def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
-    """σ dry path: regenerating book_disjoint must not dirty tracked files."""
+    """σ dry path: regenerating book_disjoint must not dirty tracked files.
+
+    Skips when the gitignored source books are absent (fresh clone without
+    tools/bench-bin books). Writes only under a temp dir — never into
+    benchmarks/harness/scratch/ or runs/.
+    """
     import subprocess
+    import tempfile
 
     from harness import check_book_disjoint as cbd
+    from harness.config import BOOK_8MOVES, BOOK_NOOB
+
+    if not BOOK_8MOVES.is_file() or not BOOK_NOOB.is_file():
+        print(
+            "SKIP test_book_disjoint_regeneration_leaves_tracked_clean: "
+            "source books absent (fresh clone without tools/bench-bin books)"
+        )
+        return
 
     before = subprocess.check_output(
         ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
@@ -881,10 +895,24 @@ def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
         for line in before.splitlines()
         if line and not line.startswith("??")
     }
-    report = cbd.check()
-    assert report["disjoint"] is True
-    assert not report["primary"].startswith("/")
-    assert (ROOT / "benchmarks" / "harness" / "scratch" / "book_disjoint_check.json").is_file()
+    scratch_before = {
+        p.resolve()
+        for p in (ROOT / "benchmarks" / "harness" / "scratch").glob("**/*")
+        if p.is_file()
+    } if (ROOT / "benchmarks" / "harness" / "scratch").exists() else set()
+    runs_before = {
+        p.resolve()
+        for p in (ROOT / "benchmarks" / "harness" / "runs").glob("**/*")
+        if p.is_file()
+    } if (ROOT / "benchmarks" / "harness" / "runs").exists() else set()
+
+    with tempfile.TemporaryDirectory() as td:
+        out = pathlib.Path(td) / "book_disjoint_check.json"
+        report = cbd.check(out_path=out)
+        assert report["disjoint"] is True
+        assert not report["primary"].startswith("/")
+        assert out.is_file()
+
     after = subprocess.check_output(
         ["git", "status", "--porcelain", "-uall"], cwd=ROOT, text=True
     )
@@ -893,8 +921,19 @@ def test_book_disjoint_regeneration_leaves_tracked_clean() -> None:
         for line in after.splitlines()
         if line and not line.startswith("??")
     }
-    # No new tracked modifications from the regeneration.
     assert tracked_after == tracked_before
+    scratch_after = {
+        p.resolve()
+        for p in (ROOT / "benchmarks" / "harness" / "scratch").glob("**/*")
+        if p.is_file()
+    } if (ROOT / "benchmarks" / "harness" / "scratch").exists() else set()
+    runs_after = {
+        p.resolve()
+        for p in (ROOT / "benchmarks" / "harness" / "runs").glob("**/*")
+        if p.is_file()
+    } if (ROOT / "benchmarks" / "harness" / "runs").exists() else set()
+    assert scratch_after == scratch_before
+    assert runs_after == runs_before
 
 
 def test_sigma_forbids_allow_fastchess_sha_mismatch_flag() -> None:
@@ -1329,41 +1368,73 @@ def test_finalize_run_outcome_pass_fail_pass_and_fail_pass_fail() -> None:
                     data = json.loads(cur.read_text(encoding="utf-8"))
                     assert data.get("usable") is usable and data.get("seq") == i
                     assert (art / ("sigma_pg_L1.json" if usable else "sigma_pg_L1.INVALID.json")).is_file()
+
+            # recompute while RUN_DIR/ART_DIR still point at this tmp tree (L4).
+            p = rh.build_parser()
+            good = run_dir / "sigma_pg_L1.json"
+            good.write_text(
+                json.dumps(
+                    {
+                        "usable": True,
+                        "stand_in": False,
+                        "not_for_N": False,
+                        "sigma_pg": 0.12,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rh.cmd_recompute_h5_p90(
+                p.parse_args(["recompute-h5-p90", "--from-json", str(good)])
+            )
+            try:
+                rh.cmd_recompute_h5_p90(
+                    p.parse_args(
+                        [
+                            "recompute-h5-p90",
+                            "--from-json",
+                            str(run_dir / "sigma_pg_L1.superseded-x.json"),
+                        ]
+                    )
+                )
+                raise AssertionError("expected refuse superseded")
+            except SystemExit as exc:
+                assert "superseded" in str(exc).lower()
+            try:
+                rh.cmd_recompute_h5_p90(
+                    p.parse_args(
+                        ["recompute-h5-p90", "--from-json", str(run_dir / "other.json")]
+                    )
+                )
+                raise AssertionError("expected refuse non-canonical")
+            except SystemExit as exc:
+                assert (
+                    "canonical" in str(exc).lower()
+                    or "non-canonical" in str(exc).lower()
+                )
+
+            # L4: refuse canonical name outside RUN_DIR / artifacts/sigma_pg_L1/.
+            with tempfile.TemporaryDirectory() as other_td:
+                outsider = pathlib.Path(other_td) / "sigma_pg_L1.json"
+                outsider.write_text(good.read_text(encoding="utf-8"), encoding="utf-8")
+                try:
+                    rh.cmd_recompute_h5_p90(
+                        p.parse_args(["recompute-h5-p90", "--from-json", str(outsider)])
+                    )
+                    raise AssertionError("expected refuse non-canonical directory")
+                except SystemExit as exc:
+                    msg = str(exc).lower()
+                    assert "run_dir" in msg or "artifacts" in msg or "parent" in msg
+
+            # Canonical under artifacts/sigma_pg_L1/ is allowed.
+            art_sigma = art / "sigma_pg_L1.json"
+            art_sigma.parent.mkdir(parents=True, exist_ok=True)
+            art_sigma.write_text(good.read_text(encoding="utf-8"), encoding="utf-8")
+            rh.cmd_recompute_h5_p90(
+                p.parse_args(["recompute-h5-p90", "--from-json", str(art_sigma)])
+            )
         finally:
             cfg.RUN_DIR, cfg.ART_DIR = old_run, old_art
             rh.RUN_DIR, rh.ART_DIR = old_run, old_art
-
-        # recompute: canonical name only; refuse superseded / INVALID / missing field.
-        p = rh.build_parser()
-        good = run_dir / "sigma_pg_L1.json"
-        good.write_text(
-            json.dumps(
-                {
-                    "usable": True,
-                    "stand_in": False,
-                    "not_for_N": False,
-                    "sigma_pg": 0.12,
-                }
-            ),
-            encoding="utf-8",
-        )
-        rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(good)]))
-        try:
-            rh.cmd_recompute_h5_p90(
-                p.parse_args(
-                    ["recompute-h5-p90", "--from-json", str(run_dir / "sigma_pg_L1.superseded-x.json")]
-                )
-            )
-            raise AssertionError("expected refuse superseded")
-        except SystemExit as exc:
-            assert "superseded" in str(exc).lower()
-        try:
-            rh.cmd_recompute_h5_p90(
-                p.parse_args(["recompute-h5-p90", "--from-json", str(run_dir / "other.json")])
-            )
-            raise AssertionError("expected refuse non-canonical")
-        except SystemExit as exc:
-            assert "canonical" in str(exc).lower() or "non-canonical" in str(exc).lower()
 
     after = _tracked_porcelain()
     assert after == before, f"tracked dirty delta: before={before} after={after}"
@@ -1585,10 +1656,42 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert cap["force_invalid"] is False
     assert smoke_lower < -0.42 < smoke_upper
 
-    # Even if a (hypothetical) stop print claimed H1 at the cap, exact LLR wins.
-    cap_ignore_fc = resolve_sprt_verdict(
+    # --- M1: stop-vs-exact / ΔLLR / stop-at-cap run BEFORE the cap branch ---
+    # Cap + H1 stop + exact LLR −116.8 → INVALID (not accept_h0 from cap branch).
+    m1_stop_disagree = resolve_sprt_verdict(
         fastchess_verdict="accept_h1",
-        fastchess_llr=0.0,
+        fastchess_llr=2.95,
+        harness_llr=-116.8,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+        confirmatory=True,
+    )
+    assert m1_stop_disagree["decision"] == "invalid_run"
+    assert m1_stop_disagree["force_invalid"] is True
+    assert m1_stop_disagree["sprt_at_cap"] is True
+    assert m1_stop_disagree["stopped_reason"] == "sprt_llr_disagreement_error"
+
+    # Cap + large ΔLLR alone (no stop) → INVALID (flagged, not silent continue).
+    m1_dllr = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=2.95,
+        harness_llr=-116.8,
+        games=1000,
+        max_games=1000,
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    assert m1_dllr["decision"] == "invalid_run"
+    assert m1_dllr["force_invalid"] is True
+    assert m1_dllr["llr_disagreement_flag"] is True
+    assert m1_dllr["stopped_reason"] == "sprt_llr_disagreement_error"
+
+    # Cap + any stop line is anomalous → INVALID (even if LLRs agree mid-band).
+    m1_stop_at_cap = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=-0.5,
         harness_llr=-0.5,
         games=1000,
         max_games=1000,
@@ -1596,10 +1699,11 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
         upper_bound=upper,
         confirmatory=True,
     )
-    assert cap_ignore_fc["decision"] == "inconclusive"
-    assert cap_ignore_fc["sprt_at_cap"] is True
+    assert m1_stop_at_cap["decision"] == "invalid_run"
+    assert m1_stop_at_cap["force_invalid"] is True
+    assert m1_stop_at_cap["stopped_reason"] == "sprt_stop_at_cap_error"
 
-    # Cap with exact LLR past the upper bound → accept_h1 from exact LLR.
+    # Cap with exact LLR past the upper bound (no stop) → accept_h1 from exact LLR.
     cap_h1 = resolve_sprt_verdict(
         fastchess_verdict=None,
         fastchess_llr=None,
@@ -1612,7 +1716,7 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert cap_h1["decision"] == "accept_h1"
     assert cap_h1["stopped_reason"] == "cap_exact_llr_accept_h1"
 
-    # --- overshoot within tol: follow fastchess H1 ---
+    # --- overshoot within tol: follow fastchess H1 (before cap) ---
     harness_llr = upper - 5e-4
     fc_llr = upper + 1e-4
     ok = resolve_sprt_verdict(
@@ -1629,7 +1733,7 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert ok["force_invalid"] is False
     assert abs(fc_llr - harness_llr) < SPRT_LLR_DISAGREE_TOL
 
-    # --- 3e: fc H1 but exact LLR deeply disagreeing → INVALID ---
+    # --- 3e: fc H1 but exact LLR deeply disagreeing (before cap) → INVALID ---
     bad = resolve_sprt_verdict(
         fastchess_verdict="accept_h1",
         fastchess_llr=2.95,
@@ -1644,6 +1748,31 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     assert bad["force_invalid"] is True
     assert bad["llr_disagreement_flag"] is True
     assert "disagree" in bad["invalid_reason"].lower() or "below" in bad["invalid_reason"].lower()
+
+    # --- Live stop line from real fastchess smoke ---
+    live_path = (
+        ROOT / "tools/benchmark/smoke/sprt_cap_evidence/sprt_stop_early.stdout.txt"
+    )
+    live_txt = live_path.read_text(encoding="utf-8")
+    assert "SPRT ([0.00, 50.00]) completed - H0 was accepted" in live_txt
+    live_parsed = parse_fastchess_sprt(live_txt)
+    assert live_parsed["fastchess_verdict"] == "accept_h0"
+    assert live_parsed["fastchess_stop_conflict"] is False
+    assert abs(live_parsed["fastchess_llr"] - (-1.39)) < 1e-9
+    live_lower = math.log(0.2 / (1.0 - 0.2))
+    live_upper = math.log((1.0 - 0.2) / 0.2)
+    live_v = resolve_sprt_verdict(
+        fastchess_verdict=live_parsed["fastchess_verdict"],
+        fastchess_llr=live_parsed["fastchess_llr"],
+        harness_llr=-1.39,
+        games=18,
+        max_games=64,
+        lower_bound=live_lower,
+        upper_bound=live_upper,
+    )
+    assert live_v["decision"] == "accept_h0"
+    assert live_v["force_invalid"] is False
+    assert live_v["stopped_reason"] == "fastchess_sprt_accept_h0"
 
     # --- 3g: anchored stop line; ignore engine / info-string noise ---
     real_stop = (
@@ -1702,6 +1831,38 @@ def test_sprt_s1_cap_disagreement_and_stop_parser() -> None:
     )
     assert early["force_invalid"] is True
     assert early["stopped_reason"] == "sprt_continue_before_cap_error"
+
+
+def test_sprt_forced_invalid_keeps_existing_error_reason() -> None:
+    """L1: do not relabel every SPRT INVALID as sprt_continue_before_cap_error."""
+    # Mirrors match.py post-resolve labeling: keep any existing *_error.
+    for existing in (
+        "sprt_llr_disagreement_error",
+        "sprt_llr_nonfinite_error",
+        "sprt_stop_at_cap_error",
+        "sprt_stop_conflict_error",
+        "sprt_continue_before_cap_error",
+    ):
+        stopped_reason = existing
+        sprt_force_invalid = True
+        post_ok = True
+        if sprt_force_invalid and post_ok:
+            if not str(stopped_reason).endswith("_error"):
+                stopped_reason = "sprt_continue_before_cap_error"
+        assert stopped_reason == existing
+
+    # True continue-below-cap (no prior *_error) still gets the continue label.
+    stopped_reason = "truncate_inconclusive"
+    if True and True:  # sprt_force_invalid and post_ok
+        if not str(stopped_reason).endswith("_error"):
+            stopped_reason = "sprt_continue_before_cap_error"
+    assert stopped_reason == "sprt_continue_before_cap_error"
+
+    # Source must not unconditionally overwrite.
+    src = (ROOT / "tools/benchmark/harness/match.py").read_text(encoding="utf-8")
+    assert "if not existing.endswith(\"_error\"):" in src or (
+        "if not existing.endswith('_error'):" in src
+    )
 
 
 def test_structural_gate() -> None:
@@ -1767,18 +1928,32 @@ def main() -> None:
     """Run tests with live harness dirs redirected to a temp tree (no harness dirt)."""
     import tempfile
 
+    import harness.check_book_disjoint as cbd
     import harness.config as cfg
     import harness.match as match_mod
     import run_harness as rh
 
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0
+    harness_runs = ROOT / "benchmarks" / "harness" / "runs"
+    harness_scratch = ROOT / "benchmarks" / "harness" / "scratch"
+
+    def _file_set(root: pathlib.Path) -> set[pathlib.Path]:
+        if not root.exists():
+            return set()
+        return {p.resolve() for p in root.rglob("*") if p.is_file()}
+
+    before_runs = _file_set(harness_runs)
+    before_scratch = _file_set(harness_scratch)
+
     with tempfile.TemporaryDirectory() as td:
         base = pathlib.Path(td)
         run_dir = base / "runs"
         art = base / "artifacts"
+        scratch = base / "scratch"
         run_dir.mkdir()
         art.mkdir()
+        scratch.mkdir()
         saved = (
             cfg.RUN_DIR,
             cfg.ART_DIR,
@@ -1786,9 +1961,11 @@ def main() -> None:
             match_mod.ART_DIR,
             rh.RUN_DIR,
             rh.ART_DIR,
+            cbd.OUT_PATH,
         )
         cfg.RUN_DIR = match_mod.RUN_DIR = rh.RUN_DIR = run_dir
         cfg.ART_DIR = match_mod.ART_DIR = rh.ART_DIR = art
+        cbd.OUT_PATH = scratch / "book_disjoint_check.json"
         try:
             for fn in tests:
                 try:
@@ -1805,7 +1982,16 @@ def main() -> None:
                 match_mod.ART_DIR,
                 rh.RUN_DIR,
                 rh.ART_DIR,
+                cbd.OUT_PATH,
             ) = saved
+
+    after_runs = _file_set(harness_runs)
+    after_scratch = _file_set(harness_scratch)
+    if after_runs != before_runs or after_scratch != before_scratch:
+        raise SystemExit(
+            "pytest wrote into benchmarks/harness/runs/ or scratch/: "
+            f"runsΔ={after_runs - before_runs} scratchΔ={after_scratch - before_scratch}"
+        )
     if failed:
         raise SystemExit(f"{failed}/{len(tests)} failed")
     print(f"all {len(tests)} passed")

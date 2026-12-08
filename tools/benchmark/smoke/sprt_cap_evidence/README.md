@@ -1,54 +1,58 @@
-# SPRT round-cap evidence (fastchess 1.8.3 / d7b47e8)
+# SPRT evidence (fastchess 1.8.3 / d7b47e8)
 
 Plumbing only. Openings outside every registered audit slice
-(`noob.shuf` indices 49,501+). Not a measurement.
+(`noob.shuf` indices ≥ 49,501). Not a measurement.
 
-## Binary
+Each log has a matching `.cmd.txt`, `.meta.json` (binary SHA256s, param_hashes,
+epd SHA + index range), and `.epd`.
 
-- fastchess SHA256 `091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f`
-- `fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)`
+## Binaries (all three smokes)
+
+| Binary | SHA256 |
+| --- | --- |
+| fastchess 1.8.3 (`d7b47e8`) | `091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f` |
+| nabla (`target/release/nabla`) | `b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398` |
 
 ## Logs
 
 ### 1. `sprt_cap.stdout.txt` — NaN / single-bin (does **not** settle 3d)
 
-Identical engines, wide SPRT `elo0=-1000 elo1=1000` normalized, `-rounds 2`
-(4 games), `nodes=10000`.
-
-Final:
+Identical engines, wide SPRT `elo0=-1000 elo1=1000` normalized, `-rounds 2`.
+See `sprt_cap.cmd.txt` / `sprt_cap.meta.json` / `sprt_cap.epd`.
 
 ```text
-Games: 4, Wins: 2, Losses: 2, Draws: 0, Points: 2.0 (50.00 %)
 Ptnml(0-2): [0, 0, 2, 0, 0], WL/DD Ratio: inf
 LLR: -nan (nan%) (-2.94, 2.94) [-1000.00, 1000.00]
 Finished match
 ```
 
-Shows: no `SPRT (…) completed` stop line at the cap, but LLR is NaN (every
-NaN comparison is false), so this log cannot settle the finite mid-band case.
+No stop line. LLR is NaN → harness marks INVALID (every NaN comparison is false,
+so this log cannot settle the finite mid-band case).
 
 ### 2. `sprt_cap_finite.stdout.txt` — finite LLR between bounds (settles 3d)
 
-`Nabla-base` (v0.1) vs `Nabla-mu43` (`Param_mu_n=43`, A2 candidate), Level 1,
-`nodes=50000`, `-rounds 16` (32 games), SPRT `elo0=0 elo1=10` **logistic**,
-`alpha=0.00625` `beta=0.05` (registered bound style), openings from
-`sprt_cap_finite.epd` (outside every registered slice).
-
-Final:
+Baseline vs `Param_mu_n=43`, logistic `[0,10]`, α=0.00625 β=0.05, `-rounds 16`.
+See `sprt_cap_finite.cmd.txt` / `sprt_cap_finite.meta.json` / `sprt_cap_finite.epd`.
 
 ```text
-Games: 32, Wins: 13, Losses: 17, Draws: 2, Points: 14.0 (43.75 %)
 Ptnml(0-2): [3, 0, 11, 2, 0], WL/DD Ratio: inf
 LLR: -0.42 (-13.9%) (-2.99, 5.02) [0.00, 10.00]
 Finished match
 ```
 
-Shows:
+≥2 occupied bins; finite LLR inside bounds; **no** `SPRT (…) completed` stop at
+the cap. Harness: at-cap continue (finite) → INCONCLUSIVE.
 
-- ≥2 occupied pentanomial bins (`3`, `11`, `2`)
-- **finite** LLR `-0.42` strictly between the bounds `(-2.99, 5.02)`
-- **no** `SPRT (…) completed - H0/H1 was accepted` line at the cap
+### 3. `sprt_stop_early.stdout.txt` — live early stop (anchored regex)
 
-Harness rule (independent of the print): at the cap, verdict comes from the
-exact LLR vs the bounds; continue ⇒ INCONCLUSIVE, never accept. A NaN/inf LLR
-from either fastchess or the exact recompute makes the run INVALID.
+Level 0 vs Level 1, loose logistic `elo0=0 elo1=50` α=β=0.2, `-rounds 32`.
+See `sprt_stop_early.cmd.txt` / `sprt_stop_early.meta.json` / `sprt_stop_early.epd`.
+
+Exact stop line:
+
+```text
+SPRT ([0.00, 50.00]) completed - H0 was accepted
+```
+
+Stopped at 18 games (before the 64-game cap). Resolver must parse this line and
+return `accept_h0` when exact LLR agrees.

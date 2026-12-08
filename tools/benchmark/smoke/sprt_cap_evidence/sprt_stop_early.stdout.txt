@@ -1,0 +1,49 @@
+Started game 1 of 64 (Nabla-L0 vs Nabla-L1)
+Started game 2 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 2 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 3 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 1 (Nabla-L0 vs Nabla-L1): 1-0 {White mates}
+Started game 4 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 3 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 5 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 4 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 6 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 5 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 7 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 6 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 8 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 7 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 9 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 8 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 10 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 9 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 11 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 11 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Finished game 10 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 12 of 64 (Nabla-L1 vs Nabla-L0)
+Started game 13 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 13 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 14 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 12 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 15 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 14 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 16 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 15 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+Started game 17 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 16 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 18 of 64 (Nabla-L1 vs Nabla-L0)
+Finished game 18 (Nabla-L1 vs Nabla-L0): 1-0 {White mates}
+Started game 19 of 64 (Nabla-L0 vs Nabla-L1)
+Finished game 17 (Nabla-L0 vs Nabla-L1): 0-1 {Black mates}
+--------------------------------------------------
+Results of Nabla-L0 vs Nabla-L1 (2000 nodes, NULL, NULL, sprt_stop_early.epd):
+Elo: -492.18 +/- -nan, nElo: -694.87 +/- 160.50
+LOS: 0.00 %, DrawRatio: 11.11 %, PairsRatio: 0.00
+Games: 18, Wins: 1, Losses: 17, Draws: 0, Points: 1.0 (5.56 %)
+Ptnml(0-2): [8, 0, 1, 0, 0], WL/DD Ratio: inf
+LLR: -1.39 (-100.1%) (-1.39, 1.39) [0.00, 50.00]
+--------------------------------------------------
+SPRT ([0.00, 50.00]) completed - H0 was accepted
+Finished match
+Total Time: 00:00:01 (hours:minutes:seconds)
+

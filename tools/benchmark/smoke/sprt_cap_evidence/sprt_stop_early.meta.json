@@ -1,0 +1,35 @@
+{
+  "log": "sprt_stop_early.stdout.txt",
+  "purpose": "Real fastchess 1.8.3 SPRT stop line for anchored regex + resolver accept",
+  "command_file": "sprt_stop_early.cmd.txt",
+  "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+  "nabla_sha256": "b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398",
+  "param_hashes": {
+    "Nabla-L0": "c3deee9880eb64dc",
+    "Nabla-L1": "c3deee9880eb64dc"
+  },
+  "note": "param_hash is independent of Level; L0 vs L1 differ only in search depth",
+  "epd": {
+    "file": "sprt_stop_early.epd",
+    "sha256": "7205d94e18784c5267ae6fb39c7bc3abaf41177a567914fed513eaf0b76cb343",
+    "source_book": "tools/bench-bin/noob_3moves.epd.shuf",
+    "index_range_1based": [49600, 49663],
+    "n_fens": 64,
+    "note": "outside every registered audit slice"
+  },
+  "sprt": {
+    "elo0": 0,
+    "elo1": 50,
+    "alpha": 0.2,
+    "beta": 0.2,
+    "model": "logistic",
+    "rounds": 32
+  },
+  "final": {
+    "games": 18,
+    "ptnml": [8, 0, 1, 0, 0],
+    "llr": -1.39,
+    "bounds": [-1.39, 1.39],
+    "stop_line": "SPRT ([0.00, 50.00]) completed - H0 was accepted"
+  }
+}

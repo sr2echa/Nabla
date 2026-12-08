@@ -1,0 +1,27 @@
+{
+  "log": "sprt_cap.stdout.txt",
+  "purpose": "NaN / single-bin at cap — does NOT settle 3d; shows non-finite LLR → INVALID",
+  "command_file": "sprt_cap.cmd.txt",
+  "fastchess_sha256": "091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f",
+  "nabla_sha256": "b232d7fe26bccc25bc0ea39781cfcacbab25263fdf76bb009085e40fd9d9d398",
+  "param_hashes": {
+    "Nabla-A": "c3deee9880eb64dc",
+    "Nabla-B": "c3deee9880eb64dc"
+  },
+  "epd": {
+    "file": "sprt_cap.epd",
+    "sha256": "1d50a90c2226e4812382982fbe9ac22dc6ef9981839e984b1da911449a0d8ddf",
+    "source_book": "tools/bench-bin/noob_3moves.epd.shuf",
+    "index_range_1based": [49501, 49508],
+    "n_fens": 8,
+    "note": "outside every registered audit slice"
+  },
+  "sprt": {
+    "elo0": -1000,
+    "elo1": 1000,
+    "alpha": 0.05,
+    "beta": 0.05,
+    "model": "normalized",
+    "rounds": 2
+  }
+}

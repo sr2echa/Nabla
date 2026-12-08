@@ -1,0 +1,14 @@
+# NaN / single-bin cap smoke (does NOT settle 3d).
+# Openings: sprt_cap.epd = noob_3moves.epd.shuf indices 49501–49508 (1-based).
+# Binary SHAs and param_hashes: see sprt_cap.meta.json.
+
+./tools/bench-bin/fastchess \
+  -engine cmd=./target/release/nabla name=Nabla-A \
+    option.Level=1 option.Temperature=0 option.Telemetry=true nodes=10000 \
+  -engine cmd=./target/release/nabla name=Nabla-B \
+    option.Level=1 option.Temperature=0 option.Telemetry=true nodes=10000 \
+  -openings file=tools/benchmark/smoke/sprt_cap_evidence/sprt_cap.epd \
+    format=epd order=sequential start=1 \
+  -srand 20261208 \
+  -rounds 2 -games 2 -concurrency 1 \
+  -sprt elo0=-1000 elo1=1000 alpha=0.05 beta=0.05 model=normalized

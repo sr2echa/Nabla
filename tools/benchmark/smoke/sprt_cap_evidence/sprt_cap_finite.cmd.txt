@@ -1,0 +1,15 @@
+# Finite mid-band cap smoke (settles 3d).
+# Openings: sprt_cap_finite.epd = noob_3moves.epd.shuf indices 49501–49532 (1-based).
+# Binary SHAs and param_hashes: see sprt_cap_finite.meta.json.
+
+./tools/bench-bin/fastchess \
+  -engine cmd=./target/release/nabla name=Nabla-base \
+    option.Level=1 option.Temperature=0 option.Telemetry=true nodes=50000 \
+  -engine cmd=./target/release/nabla name=Nabla-mu43 \
+    option.Level=1 option.Temperature=0 option.Telemetry=true \
+    option.Param_mu_n=43 nodes=50000 \
+  -openings file=tools/benchmark/smoke/sprt_cap_evidence/sprt_cap_finite.epd \
+    format=epd order=sequential start=1 \
+  -srand 20261208 \
+  -rounds 16 -games 2 -concurrency 2 \
+  -sprt elo0=0 elo1=10 alpha=0.00625 beta=0.05 model=logistic

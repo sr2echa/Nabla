@@ -1,0 +1,14 @@
+# Live early-stop smoke: real fastchess SPRT completed line for the anchored parser.
+# Openings: sprt_stop_early.epd = noob_3moves.epd.shuf indices 49600–49663 (1-based).
+# Binary SHAs and param_hashes: see sprt_stop_early.meta.json.
+
+./tools/bench-bin/fastchess \
+  -engine cmd=./target/release/nabla name=Nabla-L0 \
+    option.Level=0 option.Temperature=0 option.Telemetry=true nodes=2000 \
+  -engine cmd=./target/release/nabla name=Nabla-L1 \
+    option.Level=1 option.Temperature=0 option.Telemetry=true nodes=2000 \
+  -openings file=tools/benchmark/smoke/sprt_cap_evidence/sprt_stop_early.epd \
+    format=epd order=sequential start=1 \
+  -srand 20261208 \
+  -rounds 32 -games 2 -concurrency 2 \
+  -sprt elo0=0 elo1=50 alpha=0.2 beta=0.2 model=logistic

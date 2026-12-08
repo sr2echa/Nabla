@@ -174,6 +174,38 @@ def _llr_is_nonfinite(value: float | None) -> bool:
     return v != v or v == float("inf") or v == float("-inf")
 
 
+def _stop_vs_exact_invalid(
+    *,
+    fastchess_verdict: str,
+    harness_llr: float,
+    lower_bound: float,
+    upper_bound: float,
+    disagree: float | None,
+    flag: bool,
+) -> str | None:
+    """Return INVALID reason if stop disagrees with exact LLR; else None."""
+    if flag:
+        return (
+            f"fastchess LLR and exact harness LLR disagree by {disagree} "
+            f"> tol {SPRT_LLR_DISAGREE_TOL}"
+        )
+    if fastchess_verdict == "accept_h1" and float(harness_llr) < (
+        float(upper_bound) - SPRT_LLR_DISAGREE_TOL
+    ):
+        return (
+            f"fastchess H1 but exact LLR {harness_llr} is below "
+            f"upper_bound−tol ({upper_bound - SPRT_LLR_DISAGREE_TOL})"
+        )
+    if fastchess_verdict == "accept_h0" and float(harness_llr) > (
+        float(lower_bound) + SPRT_LLR_DISAGREE_TOL
+    ):
+        return (
+            f"fastchess H0 but exact LLR {harness_llr} is above "
+            f"lower_bound+tol ({lower_bound + SPRT_LLR_DISAGREE_TOL})"
+        )
+    return None
+
+
 def resolve_sprt_verdict(
     *,
     fastchess_verdict: str | None,
@@ -188,13 +220,17 @@ def resolve_sprt_verdict(
 ) -> dict[str, Any]:
     """Map fastchess stop + exact harness LLR to a match verdict (S1 / 3d–3g).
 
-    - NaN/±inf from either fastchess or the exact recompute → INVALID (all modes).
-    - At the round cap: verdict from exact LLR vs bounds only (continue →
-      inconclusive; never accept). See smoke/sprt_cap_evidence/ (finite mid-band).
-    - Before the cap: a real fastchess H0/H1 stop is the verdict unless the
-      exact LLR disagrees beyond ``SPRT_LLR_DISAGREE_TOL`` → INVALID (3e).
-    - Conflicting H0 and H1 stop lines → INVALID (3g).
-    - ``continue`` before the cap with no stop → ERROR/INVALID.
+    Checks that always run *before* the cap branch (every path → INVALID):
+    - Conflicting H0/H1 stop lines (3g).
+    - NaN/±inf from either fastchess or the exact recompute.
+    - ΔLLR beyond ``SPRT_LLR_DISAGREE_TOL``.
+    - Stop-vs-exact-LLR disagreement.
+    - Any fastchess SPRT stop line at/past the round cap (anomalous: d7b47e8
+      roundrobin.cpp cannot fire a stop at the cap).
+
+    Cap branch (finite LLR, no stop): exact LLR vs bounds; continue →
+    inconclusive. Before the cap with a validated stop → that accept.
+    Continue before the cap with no stop → ERROR/INVALID.
     """
     at_cap = int(games) >= int(max_games) - 1
     disagree: float | None = None
@@ -229,7 +265,7 @@ def resolve_sprt_verdict(
         )
         return out
 
-    # Non-finite LLR from either side → INVALID in every mode.
+    # Non-finite LLR from either side → INVALID in every mode (before cap).
     if _llr_is_nonfinite(harness_llr) or _llr_is_nonfinite(fastchess_llr):
         which = []
         if _llr_is_nonfinite(harness_llr):
@@ -246,7 +282,50 @@ def resolve_sprt_verdict(
         )
         return out
 
-    # 3d: at the cap, exact LLR vs bounds — never trust a would-be accept print.
+    # ΔLLR beyond tolerance → INVALID in every path (including at the cap).
+    if flag:
+        out["decision"] = "invalid_run"
+        out["stopped_reason"] = "sprt_llr_disagreement_error"
+        out["force_invalid"] = True
+        out["llr_disagreement_flag"] = True
+        out["invalid_reason"] = (
+            f"fastchess LLR and exact harness LLR disagree by {disagree} "
+            f"> tol {SPRT_LLR_DISAGREE_TOL}"
+        )
+        return out
+
+    # Stop-vs-exact and anomalous stop-at-cap — still before the cap branch.
+    if fastchess_verdict in ("accept_h0", "accept_h1"):
+        if at_cap:
+            out["decision"] = "invalid_run"
+            out["stopped_reason"] = "sprt_stop_at_cap_error"
+            out["force_invalid"] = True
+            out["invalid_reason"] = (
+                "fastchess SPRT stop line at or past the round cap is anomalous "
+                "(d7b47e8 cannot fire updateSprtStatus at final_matchcount_); "
+                "run is INVALID"
+            )
+            return out
+        reason = _stop_vs_exact_invalid(
+            fastchess_verdict=fastchess_verdict,
+            harness_llr=float(harness_llr),
+            lower_bound=lower_bound,
+            upper_bound=upper_bound,
+            disagree=disagree,
+            flag=False,
+        )
+        if reason is not None:
+            out["decision"] = "invalid_run"
+            out["stopped_reason"] = "sprt_llr_disagreement_error"
+            out["force_invalid"] = True
+            out["llr_disagreement_flag"] = True
+            out["invalid_reason"] = reason
+            return out
+        out["decision"] = fastchess_verdict
+        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
+        return out
+
+    # 3d: at the cap with no stop — exact LLR vs bounds only.
     if at_cap:
         out["confirmatory_cap"] = bool(confirmatory)
         if float(harness_llr) >= float(upper_bound):
@@ -259,43 +338,6 @@ def resolve_sprt_verdict(
             return out
         out["decision"] = "inconclusive"
         out["stopped_reason"] = "truncate_inconclusive"
-        return out
-
-    if fastchess_verdict in ("accept_h0", "accept_h1"):
-        # 3e: stop vs exact LLR beyond tolerance ⇒ INVALID (not a silent accept).
-        invalid = False
-        reason = ""
-        if flag:
-            invalid = True
-            reason = (
-                f"fastchess LLR and exact harness LLR disagree by {disagree} "
-                f"> tol {SPRT_LLR_DISAGREE_TOL}"
-            )
-        elif fastchess_verdict == "accept_h1" and float(harness_llr) < (
-            float(upper_bound) - SPRT_LLR_DISAGREE_TOL
-        ):
-            invalid = True
-            reason = (
-                f"fastchess H1 but exact LLR {harness_llr} is below "
-                f"upper_bound−tol ({upper_bound - SPRT_LLR_DISAGREE_TOL})"
-            )
-        elif fastchess_verdict == "accept_h0" and float(harness_llr) > (
-            float(lower_bound) + SPRT_LLR_DISAGREE_TOL
-        ):
-            invalid = True
-            reason = (
-                f"fastchess H0 but exact LLR {harness_llr} is above "
-                f"lower_bound+tol ({lower_bound + SPRT_LLR_DISAGREE_TOL})"
-            )
-        if invalid:
-            out["decision"] = "invalid_run"
-            out["stopped_reason"] = "sprt_llr_disagreement_error"
-            out["force_invalid"] = True
-            out["invalid_reason"] = reason
-            out["llr_disagreement_flag"] = True
-            return out
-        out["decision"] = fastchess_verdict
-        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
         return out
 
     # Silent sprt_continue before the cap is forbidden.
@@ -1095,7 +1137,11 @@ def run_match(
     if not usable:
         gsprt_sum["decision"] = "invalid_run"
         if sprt_force_invalid and post["ok"]:
-            gsprt_sum["stopped_reason"] = "sprt_continue_before_cap_error"
+            # Keep resolve_sprt_verdict's *_error reason; only label a true
+            # continue-below-cap when no SPRT error reason is already set.
+            existing = str(gsprt_sum.get("stopped_reason") or "")
+            if not existing.endswith("_error"):
+                gsprt_sum["stopped_reason"] = "sprt_continue_before_cap_error"
         elif not structural.passed and post["ok"]:
             gsprt_sum["stopped_reason"] = "structural_fail"
 
