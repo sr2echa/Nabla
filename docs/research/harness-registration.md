@@ -18,10 +18,17 @@ nodes=1000000000
   **27 160** nodes (integer division) — never use that for judging.
 - **Post-run / structural abort (every mode including sigma):** any **time
   forfeit**, **L2→L1 demotion**, **budget_exhausted>0**, **seldepth beyond
-  Level limit**, or **missing telemetry** ⇒ run **invalid**, exit non-zero,
-  do not write a usable N result. Rerun from opening 1 nodes-only.
-- Replay audit for sigma and H5: ≥1 000 positions, `go nodes 1e9`, all
-  `budget_exhausted==false`.
+  Level limit**, **missing telemetry**, engine **`info string error`**, or
+  **tuned `param_hash` == baseline** ⇒ run **invalid**, exit non-zero, write
+  only `*.INVALID.json` (prior usable `<tag>.json` is superseded). Rerun from
+  opening 1 nodes-only.
+- **L2→L1 demotion** is detected only when the match `expected_level == 2`.
+  At Level 1 (H5 / σ_pg default) the demotion gate **cannot fire**: telemetry
+  `level=1` is the expected Level, not a fallback.
+- Replay audit for sigma and H5: ≥1 000 positions **per engine** (baseline and
+  tuned), `go nodes 1e9`, all `budget_exhausted==false`.
+- Tuned files (`--tuned`) must list exact `Param_*` names from Nabla's `uci`
+  catalog with integer milli-units inside min/max; no silent drops / auto-prefix.
 - The former 0.5% void-pair stop rule is **removed**.
 
 ## A1.1 — H5 confirmatory SPRT

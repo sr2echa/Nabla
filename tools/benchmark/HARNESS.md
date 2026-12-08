@@ -11,14 +11,15 @@ See [`docs/research/harness-registration.md`](../../docs/research/harness-regist
 | Shuffle books | `python3 tools/benchmark/run_harness.py shuffle-book --book all` (lock: `harness/book_shuffle.lock.json`; verifies expected SHA256; `.shuf` gitignored) |
 | FEN disjoint check | `python3 tools/benchmark/run_harness.py check-book-disjoint` |
 | Determinism | `python3 tools/benchmark/run_harness.py validate-determinism` |
-| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --perturb-milli 0` |
+| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param Param_chi --perturb-milli 1` |
 | σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --tuned PATH/to/tuned.uci` |
 | Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/sigma_pg_L1.json` |
 | H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci` |
-| Exploratory nElo | `python3 tools/benchmark/run_harness.py run-exploratory-nelo` (noob shuffled `start=20001` `-rounds 28000`, nElo `[0,5]`, `α=β=0.05`) |
+| Exploratory nElo | `python3 tools/benchmark/run_harness.py run-exploratory-nelo --tuned PATH/to/tuned.uci` (noob `start=20001` `-rounds 28000`, nElo `[0,5]`, `α=β=0.05`; tuned vs baseline) |
 
-`--tuned` is **required** for `measure-sigma-pg` and `run-h5` (no default; no
-`--perturb-milli` on sigma).
+`--tuned` is **required** for `measure-sigma-pg`, `run-h5`, and
+`run-exploratory-nelo` (validated against Nabla's `Param_*` uci catalog; integer
+milli only). A-vs-A′ requires `--param` and `--perturb-milli` with `|Δ|=1`.
 
 ## Primary (confirmatory + sigma)
 

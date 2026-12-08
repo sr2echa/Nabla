@@ -280,72 +280,265 @@ def test_post_run_validator_rejects_l2_to_l1_demotion() -> None:
         assert "l2_to_l1_demotion" in str(exc)
 
 
-def test_integration_fastchess_termination_forfeit_and_l2_demotion() -> None:
-    """S-5: real post_run_validate path on fastchess-format Termination + L2→L1."""
+def _mock_fastchess_stdout() -> str:
+    return (
+        "Games: 2, Wins: 1, Losses: 1, Draws: 0\n"
+        "Ptnml(0-2): [0, 1, 0, 1, 0]\n"
+    )
+
+
+def _tel_line(engine: str, level: int, param_hash: str) -> str:
+    # Matches ENGINE_TELEMETRY_RE in match.py (fastchess engine log format).
+    return (
+        f"0 {engine} ---> info string nabla_telemetry level={level} "
+        f"param_hash={param_hash} evaluations=10 nodes=100 seldepth=2 "
+        f"budget_exhausted=0"
+    )
+
+
+def test_integration_run_match_forfeit_and_l2_demotion() -> None:
+    """S-5: drive run_match (inject mock fastchess) for forfeit + L2→L1 demotion."""
     import tempfile
 
-    from harness.match import post_run_validate
+    from harness.config import EngineConfig
+    from harness.match import run_match
 
     td = pathlib.Path(tempfile.mkdtemp())
-    pgn = td / "fastchess_forfeit.pgn"
-    # fastchess-style headers including [Termination "time forfeit"].
-    pgn.write_text(
-        '[Event "sigma"]\n[Site "?"]\n[Date "2026.12.08"]\n'
-        '[Round "1"]\n[White "Nabla-L2-A"]\n[Black "Nabla-L2-B"]\n'
-        '[Result "0-1"]\n[Termination "time forfeit"]\n'
-        '[TimeControl "-"]\n\n'
-        "1. e4 e5 2. Nf3 Nc6 0-1\n\n"
-        '[Event "sigma"]\n[Site "?"]\n[Date "2026.12.08"]\n'
-        '[Round "1"]\n[White "Nabla-L2-B"]\n[Black "Nabla-L2-A"]\n'
-        '[Result "1-0"]\n[Termination "normal"]\n\n'
-        "1. e4 e5 1-0\n",
+    book = td / "book.pgn"
+    book.write_text(
+        '[Event "o1"]\n[Result "*"]\n\n1. e4 e5 *\n\n'
+        '[Event "o2"]\n[Result "*"]\n\n1. d4 d5 *\n',
         encoding="utf-8",
     )
-    post_f = post_run_validate(
-        pgn_path=pgn,
-        engine_log="",
-        move_rows=[],
-        expected_level=2,
-        opening_start_1based=34201,
+
+    forfeit_pgn = (
+        '[Event "sigma"]\n[White "Nabla-L2-A"]\n[Black "Nabla-L2-B"]\n'
+        '[Result "0-1"]\n[Termination "time forfeit"]\n\n'
+        "1. e4 e5 0-1\n\n"
+        '[Event "sigma"]\n[White "Nabla-L2-B"]\n[Black "Nabla-L2-A"]\n'
+        '[Result "1-0"]\n[Termination "normal"]\n\n'
+        "1. e4 e5 1-0\n"
     )
-    assert post_f["ok"] is False
-    assert post_f["time_forfeit_count"] >= 1
-    assert post_f["invalid_reason"] in (
-        "time_forfeit",
-        "time_forfeit_and_l2_to_l1_demotion",
-    )
+    eng_a = EngineConfig(name="Nabla-L2-A", kind="nabla", options={"Level": 2})
+    eng_b = EngineConfig(name="Nabla-L2-B", kind="nabla", options={"Level": 2})
     try:
-        _assert_post_run_aborts(post_f)
+        run_match(
+            tag="s5_forfeit_inject",
+            eng_a=eng_a,
+            eng_b=eng_b,
+            level=2,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="s5_forfeit",
+            opening_order="sequential",
+            confirmatory=False,
+            expected_param_hash="deadbeef",
+            do_replay=False,
+            abort_on_structural_fail=False,
+            inject={
+                "stdout": _mock_fastchess_stdout(),
+                "pgn": forfeit_pgn,
+                "log": "",
+            },
+        )
         raise AssertionError("expected RuntimeError on Termination time forfeit")
     except RuntimeError as exc:
         assert "time_forfeit" in str(exc)
 
-    demotion_rows = [
-        {
-            "engine": "Nabla-L2-A",
-            "position": "startpos moves e2e4",
-            "level": 1,
-            "param_hash": "abc",
-            "evaluations": 10,
-            "nodes": 100,
-            "seldepth": 2,
-            "budget_exhausted": False,
-        }
-    ]
-    post_d = post_run_validate(
-        pgn_path=pathlib.Path("/nonexistent.pgn"),
-        engine_log="info string low time fallback",
-        move_rows=demotion_rows,
-        expected_level=2,
-        opening_start_1based=1,
+    # Demotion half: real-path telemetry rows via engine log parse (not hand-built
+    # move_rows). Level=1 in telemetry while match expected_level=2.
+    demotion_log = "\n".join(
+        [
+            "0 Nabla-L2-A <--- position startpos moves e2e4",
+            "0 Nabla-L2-A <--- go nodes 1000000000",
+            _tel_line("Nabla-L2-A", 1, "aaa111"),
+            "0 Nabla-L2-A ---> bestmove e7e5",
+            "0 Nabla-L2-B <--- position startpos moves e2e4 e7e5",
+            "0 Nabla-L2-B <--- go nodes 1000000000",
+            _tel_line("Nabla-L2-B", 2, "bbb222"),
+            "0 Nabla-L2-B ---> bestmove g1f3",
+        ]
     )
-    assert post_d["ok"] is False
-    assert post_d["l2_to_l1_demotion_count"] == 1
     try:
-        _assert_post_run_aborts(post_d)
+        run_match(
+            tag="s5_demotion_inject",
+            eng_a=eng_a,
+            eng_b=eng_b,
+            level=2,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="s5_demotion",
+            opening_order="sequential",
+            confirmatory=False,
+            expected_param_hash="deadbeef",
+            do_replay=False,
+            abort_on_structural_fail=False,
+            inject={
+                "stdout": _mock_fastchess_stdout(),
+                "pgn": '[Event "x"]\n[Result "1-0"]\n\n1. e4 e5 1-0\n',
+                "log": demotion_log,
+            },
+        )
         raise AssertionError("expected RuntimeError on L2→L1 demotion")
     except RuntimeError as exc:
         assert "l2_to_l1_demotion" in str(exc)
+
+
+def test_tuned_param_validation_evaluator_cases() -> None:
+    """S-1b: refuse option-line, wrong case, non-Param, non-int, float, OOR."""
+    import tempfile
+
+    from harness.tuned import discover_param_catalog, load_tuned_param_options
+
+    cat = discover_param_catalog()
+    assert "Param_chi" in cat
+    td = pathlib.Path(tempfile.mkdtemp())
+
+    def refuse(name: str, body: str, *, json_file: bool = False) -> None:
+        path = td / (name + (".json" if json_file else ".uci"))
+        path.write_text(body, encoding="utf-8")
+        try:
+            load_tuned_param_options(path, catalog=cat)
+            raise AssertionError(f"expected refuse for {name}")
+        except RuntimeError:
+            pass
+
+    refuse("option_line", "option name Param_xi type spin default 800 min 0 max 3000\n")
+    refuse("wrong_case", "setoption name param_chi value 351\n")
+    refuse("non_param_json", '{"note": "x", "Param_chi": 351}\n', json_file=True)
+    refuse("non_integer", "setoption name Param_chi value abc\n")
+    refuse("pawn_float_uci", "setoption name Param_chi value 0.35\n")
+    refuse("pawn_float_json", '{"Param_chi": 0.35}\n', json_file=True)
+    refuse("out_of_range", "setoption name Param_chi value 99999\n")
+
+    ok = td / "ok.uci"
+    ok.write_text("setoption name Param_chi value 351\n", encoding="utf-8")
+    got = load_tuned_param_options(ok, catalog=cat)
+    assert got == {"Param_chi": 351}
+
+
+def test_tuned_equals_baseline_is_invalid() -> None:
+    """S-1b (d): identical telemetry param_hash ⇒ INVALID / raise."""
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness.match import run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    same = "c3deee9880eb64dc"
+    log = "\n".join(
+        [
+            "0 Nabla-L1-baseline <--- position startpos",
+            "0 Nabla-L1-baseline <--- go nodes 1000000000",
+            _tel_line("Nabla-L1-baseline", 1, same),
+            "0 Nabla-L1-baseline ---> bestmove e2e4",
+            "0 Nabla-L1-tuned <--- position startpos moves e2e4",
+            "0 Nabla-L1-tuned <--- go nodes 1000000000",
+            _tel_line("Nabla-L1-tuned", 1, same),
+            "0 Nabla-L1-tuned ---> bestmove e7e5",
+        ]
+    )
+    a = EngineConfig(name="Nabla-L1-baseline", kind="nabla", options={"Level": 1})
+    b = EngineConfig(
+        name="Nabla-L1-tuned",
+        kind="nabla",
+        options={"Level": 1, "Param_chi": 351},
+    )
+    try:
+        run_match(
+            tag="s1b_same_hash",
+            eng_a=a,
+            eng_b=b,
+            level=1,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="sigma_pg",
+            opening_order="sequential",
+            confirmatory=False,
+            expected_param_hash=same,
+            do_replay=False,
+            require_param_hash_divergence=True,
+            inject={
+                "stdout": _mock_fastchess_stdout(),
+                "pgn": '[Event "x"]\n[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2\n',
+                "log": log,
+            },
+        )
+        raise AssertionError("expected structural FAIL for tuned==baseline hash")
+    except RuntimeError as exc:
+        assert "param_hash" in str(exc).lower() or "structural" in str(exc).lower()
+
+
+def test_info_string_error_is_structural_fail() -> None:
+    import tempfile
+
+    from harness.config import EngineConfig
+    from harness.match import run_match
+
+    td = pathlib.Path(tempfile.mkdtemp())
+    book = td / "book.pgn"
+    book.write_text('[Event "o"]\n[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+    log = (
+        "0 Nabla-L1-tuned ---> info string error: invalid option 'Param_nope' "
+        "or value '1'\n"
+        + _tel_line("Nabla-L1-baseline", 1, "aaa")
+        + "\n"
+        + _tel_line("Nabla-L1-tuned", 1, "bbb")
+        + "\n"
+    )
+    a = EngineConfig(name="Nabla-L1-baseline", kind="nabla", options={"Level": 1})
+    b = EngineConfig(
+        name="Nabla-L1-tuned", kind="nabla", options={"Level": 1, "Param_chi": 351}
+    )
+    try:
+        run_match(
+            tag="s1b_info_error",
+            eng_a=a,
+            eng_b=b,
+            level=1,
+            book=book,
+            seed=1,
+            rounds=1,
+            elo0=-1000,
+            elo1=1000,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="sigma_pg",
+            opening_order="sequential",
+            confirmatory=False,
+            expected_param_hash="aaa",
+            do_replay=False,
+            require_param_hash_divergence=True,
+            inject={
+                "stdout": _mock_fastchess_stdout(),
+                "pgn": '[Event "x"]\n[Result "1-0"]\n\n1. e4 1-0\n',
+                "log": log,
+            },
+        )
+        raise AssertionError("expected structural FAIL on info string error")
+    except RuntimeError as exc:
+        assert "info string error" in str(exc).lower() or "structural" in str(exc).lower()
 
 
 def test_sigma_requires_tuned_no_perturb() -> None:
@@ -368,7 +561,18 @@ def test_sigma_requires_tuned_no_perturb() -> None:
     h5_parser = p._subparsers._group_actions[0].choices["run-h5"]
     h5_flat = [o for a in h5_parser._actions for o in a.option_strings]
     assert "--tuned" in h5_flat
-    assert "run-exploratory-nelo" in p._subparsers._group_actions[0].choices
+    exp = p._subparsers._group_actions[0].choices["run-exploratory-nelo"]
+    exp_flat = [o for a in exp._actions for o in a.option_strings]
+    assert "--tuned" in exp_flat
+    ava = p._subparsers._group_actions[0].choices["validate-ava-prime"]
+    ava_flat = [o for a in ava._actions for o in a.option_strings]
+    assert "--param" in ava_flat
+    assert "--perturb-milli" in ava_flat
+    try:
+        p.parse_args(["validate-ava-prime"])
+        raise AssertionError("expected refuse: --param/--perturb-milli required")
+    except SystemExit:
+        pass
 
     from harness.tuned import load_tuned_param_options
 

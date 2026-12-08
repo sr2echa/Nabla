@@ -18,8 +18,6 @@ sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
 from harness.book import generate_locked_shuffles, load_shuffle_lock  # noqa: E402
 from harness.config import (  # noqa: E402
-    AVA_PRIME_BASE_MILLI,
-    AVA_PRIME_PARAM,
     BASE_SEED,
     BIN_DIR,
     BOOK_8MOVES_SHUF,
@@ -49,7 +47,14 @@ from harness.registration import (  # noqa: E402
 )
 from harness.recompute_h5_p90 import recommend_rounds  # noqa: E402
 from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml  # noqa: E402
-from harness.tuned import load_tuned_param_options  # noqa: E402
+from harness.tuned import (  # noqa: E402
+    discover_param_catalog,
+    load_tuned_param_options,
+    validate_param_milli,
+)
+
+# Optional release pin; empty means "pin to the SHA recorded at run time".
+HARNESS_COMMIT_EXPECTED_PIN = ""
 
 
 def _param_hash() -> str:
@@ -60,13 +65,38 @@ def _param_hash() -> str:
     raise RuntimeError("param hash not found")
 
 
-def _harness_commit_sha() -> str:
+def _harness_git_identity() -> dict:
+    """Live HEAD + dirty-tree flag + expected-pin field (nit 1)."""
     try:
-        return subprocess.check_output(
+        sha = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip()
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+        sha = "unknown"
+    try:
+        porcelain = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=ROOT, text=True
+        )
+        dirty = bool(porcelain.strip())
+    except (OSError, subprocess.CalledProcessError):
+        dirty = True
+    pin = HARNESS_COMMIT_EXPECTED_PIN or sha
+    return {
+        "harness_commit_sha": sha,
+        "harness_tree_dirty": dirty,
+        "harness_commit_expected_pin": pin,
+        "harness_commit_matches_pin": (sha == pin) and not dirty,
+    }
+
+
+def _harness_commit_sha() -> str:
+    return _harness_git_identity()["harness_commit_sha"]
+
+
+def _load_tuned_validated(path: pathlib.Path) -> dict[str, int]:
+    _ensure_nabla()
+    catalog = discover_param_catalog(nabla_bin=NABLA)
+    return load_tuned_param_options(path, catalog=catalog, nabla_bin=NABLA)
 
 
 def _ensure_nabla() -> None:
@@ -203,7 +233,21 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
 
 
 def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
+    """A-vs-A′: required --param + --perturb-milli with |Δ|=1 (audit §9.5/§9.7)."""
     _ensure_nabla()
+    catalog = discover_param_catalog(nabla_bin=NABLA)
+    if abs(int(args.perturb_milli)) != 1:
+        raise SystemExit(
+            "validate-ava-prime requires --perturb-milli with absolute value 1 "
+            f"(got {args.perturb_milli})"
+        )
+    sym = args.param if str(args.param).startswith("Param_") else f"Param_{args.param}"
+    if sym not in catalog:
+        raise SystemExit(f"unknown --param {args.param!r}; must be a Nabla Param_* name")
+    key = sym
+    base_milli = catalog[key]["default"]
+    prime_milli = base_milli + int(args.perturb_milli)
+    validate_param_milli(key, prime_milli, catalog)
     _ensure_shuffles()
     subprocess.check_call(
         [sys.executable, str(ROOT / "tools" / "benchmark" / "harness" / "check_book_disjoint.py")]
@@ -215,7 +259,7 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
     b = nabla_engine(
         f"Nabla-L{lvl}-prime",
         lvl,
-        extra_options={f"Param_{AVA_PRIME_PARAM}": args.perturb_milli},
+        extra_options={key: prime_milli},
     )
     r = run_match(
         tag=f"ava_prime_L{lvl}",
@@ -238,6 +282,7 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         expected_param_hash=ph,
         do_replay=True,
         nodes_only=True,
+        require_param_hash_divergence=True,
     )
     sigma = sigma_pg_from_ptnml(r["gsprt"]["ptnml"])["sigma_pg"]
     occupied = sum(1 for c in r["gsprt"]["ptnml"] if c > 0)
@@ -256,15 +301,17 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         "failures": fails,
         "sigma_pg": sigma,
         "perturbation": {
-            "param": AVA_PRIME_PARAM,
-            "base_milli": AVA_PRIME_BASE_MILLI,
-            "prime_milli": args.perturb_milli,
+            "param": key,
+            "base_milli": base_milli,
+            "prime_milli": prime_milli,
+            "perturb_milli": int(args.perturb_milli),
         },
         "book": SECOND_BOOK.name,
         "opening_start": AVA_PRIME_START,
         "gsprt": r["gsprt"],
         "structural": r["structural"]["passed"],
         "post_run_validator": r["post_run_validator"],
+        **_harness_git_identity(),
     }
     print(json.dumps(report, indent=2))
     (RES_DIR / f"validate_ava_prime_L{lvl}.json").write_text(
@@ -281,8 +328,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     """
     if getattr(args, "tuned", None) is None:
         raise SystemExit("measure-sigma-pg requires --tuned PATH (no default)")
-    tuned_opts = load_tuned_param_options(args.tuned)
-    _ensure_nabla()
+    tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
     ph_baseline = _param_hash()
     lvl = int(args.level)  # A1.3 default Level 1
@@ -313,6 +359,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         replay_min_positions=1000,
         nodes_only=True,
         nodes=PRIMARY_NODES,
+        require_param_hash_divergence=True,
     )
     if not r.get("usable", True):
         raise SystemExit("sigma run unusable (structural/post-run fail)")
@@ -342,11 +389,12 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
             "book_shuffled_sha256_locked": lock["shuffled_sha256"],
             "book_shuffled_sha256_expected": BOOK_8MOVES_SHUF_SHA256,
             "binary_sha256": r["binary_sha256"],
-            "harness_commit_sha": _harness_commit_sha(),
             "tuned_path": str(args.tuned),
+            "tuned_options": tuned_opts,
             "param_hash_baseline": ph_baseline,
             "param_hash_by_engine": r.get("param_hash_by_engine"),
             "h5_p90_recommendation": recommend_rounds(stats["sigma_pg"]),
+            **_harness_git_identity(),
         }
     )
     print(json.dumps(stats, indent=2))
@@ -376,9 +424,8 @@ def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
 def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
-    tuned_opts = load_tuned_param_options(args.tuned)
+    tuned_opts = _load_tuned_validated(args.tuned)
     build = require_h5_ready()
-    _ensure_nabla()
     _ensure_shuffles()
     h = H5_SPRT
     k = int(build.get("game_screened_builds_k") or 1)
@@ -410,6 +457,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
         enforce_h5_cap=True,
         game_screened_builds_k=k,
         nodes_only=True,
+        require_param_hash_divergence=True,
     )
     print(
         json.dumps(
@@ -418,7 +466,7 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
                 "gsprt": r["gsprt"],
                 "structural": r["structural"]["passed"],
                 "tuned_path": str(args.tuned),
-                "harness_commit_sha": _harness_commit_sha(),
+                **_harness_git_identity(),
             },
             indent=2,
         )
@@ -426,15 +474,17 @@ def cmd_run_h5(args: argparse.Namespace) -> None:
 
 
 def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
-    """Exploratory nElo [0,5] α=β=0.05 on noob shuffled start=20001 rounds=28000."""
-    _ensure_nabla()
+    """Exploratory nElo [0,5] α=β=0.05: Nabla-L1-tuned vs baseline (§9.5)."""
+    if getattr(args, "tuned", None) is None:
+        raise SystemExit("run-exploratory-nelo requires --tuned PATH (no default)")
+    tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
     ph = _param_hash()
     e = EXPLORATORY_NELO
     lvl = int(args.level)
     rounds = int(args.rounds) if args.rounds else int(e["rounds"])
-    a = nabla_engine(f"Nabla-L{lvl}-A", lvl)
-    b = nabla_engine(f"Nabla-L{lvl}-B", lvl)
+    a = nabla_engine(f"Nabla-L{lvl}-baseline", lvl)
+    b = nabla_engine(f"Nabla-L{lvl}-tuned", lvl, extra_options=tuned_opts)
     r = run_match(
         tag=f"exploratory_nelo_L{lvl}",
         eng_a=a,
@@ -456,8 +506,19 @@ def cmd_run_exploratory_nelo(args: argparse.Namespace) -> None:
         expected_param_hash=ph,
         do_replay=True,
         nodes_only=True,
+        require_param_hash_divergence=True,
     )
-    print(json.dumps({"usable": r.get("usable"), "gsprt": r["gsprt"]}, indent=2))
+    print(
+        json.dumps(
+            {
+                "usable": r.get("usable"),
+                "gsprt": r["gsprt"],
+                "tuned_path": str(args.tuned),
+                **_harness_git_identity(),
+            },
+            indent=2,
+        )
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -490,7 +551,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("validate-ava-prime")
     sp.add_argument("--level", type=int, default=1)
     sp.add_argument("--rounds", type=int, default=150)
-    sp.add_argument("--perturb-milli", type=int, default=0)
+    sp.add_argument(
+        "--param",
+        type=str,
+        required=True,
+        help="Param_* name to perturb (required; validated against Nabla uci catalog)",
+    )
+    sp.add_argument(
+        "--perturb-milli",
+        type=int,
+        required=True,
+        help="signed milli delta with absolute value 1 (required; no default 0)",
+    )
     sp.set_defaults(func=cmd_validate_ava_prime)
 
     sp = sub.add_parser(
@@ -524,10 +596,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser(
         "run-exploratory-nelo",
-        help="exploratory nElo [0,5] α=β=0.05 on noob start=20001 rounds=28000",
+        help="exploratory nElo [0,5] α=β=0.05: tuned vs baseline on noob start=20001",
     )
     sp.add_argument("--level", type=int, default=1)
     sp.add_argument("--rounds", type=int, default=None)
+    sp.add_argument(
+        "--tuned",
+        type=pathlib.Path,
+        required=True,
+        help="path to tuned.uci or params JSON (REQUIRED; Nabla-L*-tuned vs baseline)",
+    )
     sp.set_defaults(func=cmd_run_exploratory_nelo)
     return p
 

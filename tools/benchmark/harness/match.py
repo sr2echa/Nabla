@@ -41,6 +41,7 @@ ENGINE_BEST_RE = re.compile(r"\s(\S+)\s+--->\s+bestmove (\S+)")
 _TIME_FORFEIT_RE = re.compile(
     r"(?i)forfeits on time|loses on time|time forfeit|lost on time"
 )
+_INFO_STRING_ERROR_RE = re.compile(r"(?i)\binfo string error\b")
 
 
 def ensure_dirs() -> None:
@@ -168,13 +169,18 @@ def replay_budget_check(
     level: int,
     min_positions: int = 1000,
     nodes: int = PRIMARY_NODES,
+    engine_name: str | None = None,
+    extra_options: dict[str, Any] | None = None,
+    nabla_bin: pathlib.Path | None = None,
 ) -> dict[str, Any]:
+    """Replay ≥min_positions with the given Param_* options; require no exhaustion."""
     candidates = [
         r
         for r in rows
         if r.get("position")
         and r.get("level") == level
         and (r["position"].startswith("startpos") or "/" in r["position"])
+        and (engine_name is None or r.get("engine") == engine_name)
     ]
     seen: set[str] = set()
     uniq: list[dict[str, Any]] = []
@@ -185,16 +191,22 @@ def replay_budget_check(
         seen.add(p)
         uniq.append(r)
     sample = uniq[: max(min_positions, 0)]
+    label = engine_name or "any"
     if len(sample) < min_positions:
         return {
             "ok": False,
-            "reason": f"only {len(sample)} positions available for replay (need {min_positions})",
+            "engine": label,
+            "reason": (
+                f"only {len(sample)} positions available for replay of {label} "
+                f"(need {min_positions})"
+            ),
             "sampled": len(sample),
             "available": len(uniq),
         }
 
+    binary = pathlib.Path(nabla_bin) if nabla_bin else NABLA
     proc = subprocess.Popen(
-        [str(NABLA)],
+        [str(binary)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -205,8 +217,11 @@ def replay_budget_check(
         f"setoption name Level value {level}",
         "setoption name Temperature value 0",
         "setoption name Telemetry value true",
-        "isready",
     ]
+    for k, v in (extra_options or {}).items():
+        if str(k).startswith("Param_"):
+            cmds.append(f"setoption name {k} value {v}")
+    cmds.append("isready")
     for r in sample:
         pos = r["position"].strip()
         if pos.startswith("startpos"):
@@ -221,14 +236,44 @@ def replay_budget_check(
     out, _ = proc.communicate("\n".join(cmds) + "\n", timeout=max(300, len(sample) // 2))
     exhausted = len(re.findall(r"budget_exhausted=1", out))
     legacy = out.count("node budget reached")
+    info_errors = len(_INFO_STRING_ERROR_RE.findall(out))
     return {
-        "ok": exhausted == 0 and legacy == 0,
+        "ok": exhausted == 0 and legacy == 0 and info_errors == 0,
+        "engine": label,
         "sampled": len(sample),
         "budget_exhausted_count": exhausted,
         "legacy_budget_strings": legacy,
+        "info_string_error_count": info_errors,
         "nodes": nodes,
         "level": level,
+        "extra_options": {
+            k: v for k, v in (extra_options or {}).items() if str(k).startswith("Param_")
+        },
     }
+
+
+def supersede_existing_usable(tag: str, *dirs: pathlib.Path) -> list[str]:
+    """Rename any prior usable ``<tag>.json`` to ``<tag>.superseded-<ts>.json``."""
+    moved: list[str] = []
+    ts = time.strftime("%Y%m%dT%H%M%S")
+    for d in dirs:
+        if d is None:
+            continue
+        d = pathlib.Path(d)
+        good = d / f"{tag}.json"
+        if good.is_file():
+            dest = d / f"{tag}.superseded-{ts}.json"
+            good.rename(dest)
+            moved.append(str(dest))
+    return moved
+
+
+def param_hashes_diverge(
+    ph_by_engine: dict[str, list[str]], eng_a: str, eng_b: str
+) -> bool:
+    a = set(ph_by_engine.get(eng_a, []) or [])
+    b = set(ph_by_engine.get(eng_b, []) or [])
+    return bool(a) and bool(b) and a.isdisjoint(b)
 
 
 def tag_pgn(
@@ -279,7 +324,12 @@ def post_run_validate(
     expected_level: int,
     opening_start_1based: int,
 ) -> dict[str, Any]:
-    """A1-rev1: any time forfeit OR L2→L1 demotion ⇒ run invalid."""
+    """A1-rev1: any time forfeit OR L2→L1 demotion ⇒ run invalid.
+
+    L2→L1 demotion detection only applies when ``expected_level == 2``. At Level 1
+    (H5 / σ_pg default) the gate cannot fire: telemetry ``level=1`` is the
+    expected Level, not a demotion. See also docs/research/harness-registration.md.
+    """
     forfeits: list[dict[str, Any]] = []
     demotions: list[dict[str, Any]] = []
 
@@ -298,7 +348,8 @@ def post_run_validate(
                     }
                 )
 
-    # L2→L1 demotion: telemetry level=1 when expected_level==2.
+    # L2→L1 demotion: telemetry level=1 when expected_level==2 only.
+    # At L1 this branch is intentionally skipped (cannot fire).
     if expected_level == 2:
         for i, r in enumerate(move_rows):
             if int(r.get("level", expected_level)) == 1:
@@ -362,12 +413,17 @@ def run_match(
     game_screened_builds_k: int = 1,
     nodes_only: bool = True,
     abort_on_structural_fail: bool = True,
+    require_param_hash_divergence: bool = False,
+    inject: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run a primary-track match.
 
     A1-rev1: confirmatory and sigma are ``nodes_only=True`` (no tc=). Any
-    structural FAIL (budget_exhausted, seldepth breach, missing telemetry) or
-    post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
+    structural FAIL (budget_exhausted, seldepth breach, missing telemetry,
+    ``info string error``, tuned==baseline hash) or post-run FAIL (time forfeit,
+    L2→L1 demotion) aborts with non-zero via raise.
+
+    ``inject`` (tests only): ``{"stdout","pgn","log"}`` skips real fastchess.
     """
     ensure_dirs()
     if confirmatory:
@@ -379,6 +435,7 @@ def run_match(
         do_replay = True
         if replay_min_positions is None:
             replay_min_positions = 1000
+        require_param_hash_divergence = True
 
     if enforce_h5_cap:
         assert_h5_rounds(rounds)
@@ -395,24 +452,32 @@ def run_match(
     log_path = out_dir / f"{tag}.log"
     moves_path = out_dir / f"{tag}.moves.jsonl"
     llr_path = out_dir / f"{tag}.llr.jsonl"
+    res_dir = pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness"
 
-    binary_hash = sha256_file(NABLA)
-    book_hash = sha256_file(book)
-    fc_ver = fastchess_version()
+    binary_hash = (
+        "0" * 64
+        if inject is not None
+        else sha256_file(NABLA)
+    )
+    book_hash = sha256_file(book) if book.exists() else "0" * 64
+    fc_ver = "inject" if inject is not None else fastchess_version()
 
     tc_arg: str | None = None if nodes_only else None
-    args_a = engine_fastchess_args(eng_a, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
-    args_b = engine_fastchess_args(eng_b, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
-    for args, eng in ((args_a, eng_a), (args_b, eng_b)):
-        if eng.kind != "nabla":
-            continue
-        joined = " ".join(args)
-        if f"nodes={nodes}" not in joined:
-            raise RuntimeError(f"missing nodes={nodes}: {joined}")
-        if nodes_only and "tc=" in joined:
-            raise RuntimeError(
-                f"A1-rev1: confirmatory/sigma/primary nodes-only forbids tc=: {joined}"
-            )
+    if inject is None:
+        args_a = engine_fastchess_args(eng_a, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
+        args_b = engine_fastchess_args(eng_b, track=PRIMARY_TRACK, tc=tc_arg, nodes=nodes)
+        for args, eng in ((args_a, eng_a), (args_b, eng_b)):
+            if eng.kind != "nabla":
+                continue
+            joined = " ".join(args)
+            if f"nodes={nodes}" not in joined:
+                raise RuntimeError(f"missing nodes={nodes}: {joined}")
+            if nodes_only and "tc=" in joined:
+                raise RuntimeError(
+                    f"A1-rev1: confirmatory/sigma/primary nodes-only forbids tc=: {joined}"
+                )
+    else:
+        args_a, args_b = [], []
 
     fmt = "epd" if ".epd" in book.name else "pgn"
     cfg = GSPRTConfig(
@@ -468,13 +533,19 @@ def run_match(
         flush=True,
     )
     t0 = time.perf_counter()
-    env = {**__import__("os").environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(out_dir))
-    elapsed = time.perf_counter() - t0
-    stdout = proc.stdout + "\n" + proc.stderr
+    if inject is not None:
+        pgn_path.write_text(str(inject.get("pgn", "")), encoding="utf-8")
+        log_path.write_text(str(inject.get("log", "")), encoding="utf-8")
+        stdout = str(inject.get("stdout", ""))
+        elapsed = time.perf_counter() - t0
+    else:
+        env = {**__import__("os").environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(out_dir))
+        elapsed = time.perf_counter() - t0
+        stdout = proc.stdout + "\n" + proc.stderr
+        if proc.returncode != 0 and "Games:" not in stdout:
+            raise RuntimeError(f"fastchess failed ({proc.returncode}):\n{stdout[-1500:]}")
     (out_dir / f"{tag}.stdout.txt").write_text(stdout, encoding="utf-8")
-    if proc.returncode != 0 and "Games:" not in stdout:
-        raise RuntimeError(f"fastchess failed ({proc.returncode}):\n{stdout[-1500:]}")
 
     summary = parse_fastchess_summary(stdout)
     gsprt = GSPRT(config=cfg)
@@ -523,7 +594,7 @@ def run_match(
     move_rows = build_per_move_log(log_blob, moves_path)
     records = records_from_move_log(move_rows)
 
-    if pgn_path.exists():
+    if pgn_path.exists() and inject is None:
         tag_pgn(
             pgn_path,
             param_hash=expected_param_hash,
@@ -533,9 +604,9 @@ def run_match(
             track=PRIMARY_TRACK,
             elo_model=elo_model,
         )
-    pgn_meta = compress_cull(pgn_path, "pgn") if pgn_path.exists() else {}
-    log_meta = compress_cull(log_path, "log")
-    moves_meta = compress_cull(moves_path, "moves_jsonl")
+    pgn_meta = compress_cull(pgn_path, "pgn") if pgn_path.exists() and inject is None else {}
+    log_meta = compress_cull(log_path, "log") if inject is None else {}
+    moves_meta = compress_cull(moves_path, "moves_jsonl") if inject is None else {}
 
     from .structural import option_diff_allowed
 
@@ -560,18 +631,70 @@ def run_match(
         structural.failures.extend(opt_fail)
         structural.passed = False
 
+    # S-1b (c): any engine "info string error" ⇒ structural FAIL ⇒ INVALID only.
+    info_error_hits = len(_INFO_STRING_ERROR_RE.findall(log_blob)) + len(
+        _INFO_STRING_ERROR_RE.findall(stdout)
+    )
+    if info_error_hits:
+        structural.failures.append(
+            f"engine info string error ({info_error_hits} hits) — "
+            "invalid/unknown UCI option or value"
+        )
+        structural.passed = False
+    structural.details["info_string_error_count"] = info_error_hits
+
+    # Per-engine param hashes from telemetry (baseline vs tuned).
+    ph_by_engine: dict[str, list[str]] = {}
+    for row in move_rows:
+        eng = str(row.get("engine") or "")
+        ph = str(row.get("param_hash") or "")
+        if eng and ph:
+            ph_by_engine.setdefault(eng, [])
+            if ph not in ph_by_engine[eng]:
+                ph_by_engine[eng].append(ph)
+
+    # S-1b (d): tuned telemetry param_hash must differ from baseline.
+    if require_param_hash_divergence:
+        if not param_hashes_diverge(ph_by_engine, eng_a.name, eng_b.name):
+            structural.failures.append(
+                f"tuned param_hash equals baseline "
+                f"(by_engine={ph_by_engine}); refuse usable sigma/H5 result"
+            )
+            structural.passed = False
+
     replay = None
-    if do_replay and move_rows:
+    if do_replay and move_rows and inject is None:
         if replay_min_positions is not None:
             min_pos = replay_min_positions
         elif confirmatory:
             min_pos = 1000
         else:
             min_pos = min(1000, max(1, len(move_rows)))
-        replay = replay_budget_check(
-            move_rows, level=level, min_positions=min_pos, nodes=nodes
+        opt_a = {k: v for k, v in eng_a.options.items() if str(k).startswith("Param_")}
+        opt_b = {k: v for k, v in eng_b.options.items() if str(k).startswith("Param_")}
+        replay_a = replay_budget_check(
+            move_rows,
+            level=level,
+            min_positions=min_pos,
+            nodes=nodes,
+            engine_name=eng_a.name,
+            extra_options=opt_a,
         )
-        if not replay.get("ok"):
+        replay_b = replay_budget_check(
+            move_rows,
+            level=level,
+            min_positions=min_pos,
+            nodes=nodes,
+            engine_name=eng_b.name,
+            extra_options=opt_b,
+        )
+        replay = {
+            "ok": bool(replay_a.get("ok")) and bool(replay_b.get("ok")),
+            "baseline": replay_a,
+            "tuned": replay_b,
+            "min_positions": min_pos,
+        }
+        if not replay["ok"]:
             structural.failures.append(f"replay_budget_check failed: {replay}")
             structural.passed = False
         structural.details["replay"] = replay
@@ -598,16 +721,6 @@ def run_match(
         gsprt_sum["decision"] = "invalid_run"
         if not structural.passed and post["ok"]:
             gsprt_sum["stopped_reason"] = "structural_fail"
-
-    # Per-engine param hashes from telemetry (baseline vs tuned).
-    ph_by_engine: dict[str, list[str]] = {}
-    for row in move_rows:
-        eng = str(row.get("engine") or "")
-        ph = str(row.get("param_hash") or "")
-        if eng and ph:
-            ph_by_engine.setdefault(eng, [])
-            if ph not in ph_by_engine[eng]:
-                ph_by_engine[eng].append(ph)
 
     result = {
         "tag": tag,
@@ -642,7 +755,7 @@ def run_match(
         "param_hash_by_engine": ph_by_engine,
         "fastchess_version": fc_ver,
         "wall_s": round(elapsed, 2),
-        "cmd": cmd,
+        "cmd": cmd if inject is None else ["<inject>"],
         "gsprt": gsprt_sum,
         "fastchess": summary,
         "pgn": pgn_meta,
@@ -655,14 +768,17 @@ def run_match(
         "post_run_validator": post,
         "llr_log": str(llr_path),
     }
-    # Debug artifact only when unusable; never a usable N input.
+    # On INVALID, supersede any prior usable <tag>.json so it cannot be mistaken for N.
+    superseded = []
+    if not usable:
+        superseded = supersede_existing_usable(tag, out_dir, res_dir)
+    result["superseded_usable_outputs"] = superseded
+
     out_name = f"{tag}.json" if usable else f"{tag}.INVALID.json"
     (out_dir / out_name).write_text(json.dumps(result, indent=2), encoding="utf-8")
-    res_mirror = (
-        pathlib.Path(__file__).resolve().parents[3] / "benchmarks" / "harness" / out_name
-    )
-    if usable:
-        res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    res_mirror = res_dir / out_name
+    res_dir.mkdir(parents=True, exist_ok=True)
+    res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(
         f"  -> games={gsprt_sum['games']} W/L/D={gsprt_sum['wins']}/{gsprt_sum['losses']}/{gsprt_sum['draws']} "
         f"ptnml={gsprt_sum['ptnml']} elo={gsprt_sum['elo']} ci={gsprt_sum['elo_ci95']} "
@@ -676,7 +792,7 @@ def run_match(
     if abort_on_structural_fail and not structural.passed:
         raise RuntimeError(
             "structural FAIL (budget_exhausted / seldepth / missing telemetry / "
-            f"replay): {structural.failures}"
+            f"info string error / hash / replay): {structural.failures}"
         )
     if not post["ok"]:
         raise RuntimeError(
