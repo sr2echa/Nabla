@@ -1,8 +1,10 @@
 # Amendment A2: A-vs-A′ perturbation (replaces audit §9.5 / §9.7 item 3 perturbation)
 
+rev2: erratum to the true-order note and the gate's name and role wording (Project Lead ruling, 11:05 IST); procedure, threshold and results unchanged
+
 Status: **Procedure written 2026-12-08 at about 10:29 IST, before any pre-check result or A′ game.**
 
-**True order of events (m1):** (1) The procedure text in sections 1 to 8 was written to this file at about 10:29 IST and sent verbatim to the harness agent in the same instruction (visible in that agent's transcript) before it ran anything. (2) The pre-check script and its results were committed together at 10:30:51 IST (commit `7b2d206`). (3) The Results section and caveats were added at 10:31:26 IST, after the results. (4) Rev1 (gate scope, Δ allowlist) was added after Evaluator's 10:40 review. Pre-registration rests on the timing of steps 1 and 2. This file was not in git until rev1. Results section filled once by the single pre-check run, then sent to Evaluator before any A′ game. Ruling: Project Lead 10:26 IST.
+**True order of events (m1):** (1) The procedure text in sections 1 to 8 was written to this file at about 10:29 IST and sent verbatim to the harness agent in the same instruction (visible in that agent's transcript) before it ran anything. (2) Commit `7b2d206` (10:29:33 IST) is the commit that ran the pre-check; the results were committed at `5c791b5` (10:30:51 IST). (3) The Results section and caveats were added at 10:31:26 IST, after the results. (4) Rev1 (gate scope, Δ allowlist) was added after Evaluator's 10:40 review. Pre-registration rests on the timing of steps 1 and 2. This file was not in git until rev1. Results section filled once by the single pre-check run, then sent to Evaluator before any A′ game. Ruling: Project Lead 10:26 IST.
 
 ## Why
 Evaluator (124147f recheck): Param_chi 350 → 351 at T=0, L1 changed bestmove in 0/1,500 positions; 48/48 games identical to A-vs-A; 150/150 draws, 1 occupied bin, σ_pg = 0. The §9.5 "smallest UCI step" perturbation cannot pass the §9.5 criterion by construction.
@@ -24,7 +26,7 @@ Evaluator (124147f recheck): Param_chi 350 → 351 at T=0, L1 changed bestmove i
    - Every evaluated (knob, Δ, f, CI) is logged, not only the winner.
 7. **Pre-register** in the results below, before any A′ game: knob, Δ, sign, seed, position-list SHA256, f(Δ) with CI, full scan log path, harness commit, binary SHA, fastchess SHA. Then send A2 to Evaluator.
 8. The A′ run then uses `--param <knob> --perturb-milli <Δ>`, with Δ taken from an allowlist read from the committed a2_result.json, and the harness `--min-move-diff-frac 0.02` gate.
-9. **Move-diff gate scope (rev1, after Evaluator review 10:40, M1):** the gate runs on the **same 1,500 pre-check positions** (48,001–49,500). Its only job is to confirm that the selected perturbation is active on the build being run (catching a wrong binary, a dropped option or a hash mismatch). It is **not** an independent replication of f and carries no inferential weight. A fresh 500-position sample was rejected: at f = 2.33% it would trip with about 27% probability for no reason connected to the diagnostic. The threshold stays at 0.02.
+9. **Move-diff gate scope (rev1/rev2):** the gate is an **active-perturbation check** on the **same 1,500 pre-check positions** (48,001–49,500). It confirms that the selected `Param_mu_n` +3 change is live on the build being run (catching a wrong binary, a dropped option or a hash mismatch). It is **NOT** evidence of sensitivity; the sensitivity evidence is the A′ game result under §9.5. The threshold stays at 0.02. A fresh-position variant is not used (a fresh 500-position sample was rejected: at f = 2.33% it would trip with about 27% probability for no reason connected to the diagnostic).
 
 ## Notes
 - Interpretation: f is measured on 1,500 positions, so a true 3.5% has SE ≈ 0.47 pp; the band is a design target, not a test.

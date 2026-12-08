@@ -1,47 +1,26 @@
 Nabla harness smoke: Param_* plumbing to live engines via fastchess 1.8.3
-Plumbing only; openings outside every audit slice; not a measurement.
+Plumbing only; openings outside every audit slices; not a measurement.
+
+Provenance: this note points at the committed full log for the 04:59 UTC
+smoke re-run. Do not trust older line-number excerpts — they came from a
+prior 04:31 run and do not match this log's timestamps or line types.
+
+Canonical artifacts in this directory:
+  - smoke_param_plumbing.log  (full engine/fastchess stdout; committed)
+  - smoke_result.json         (summary; committed)
 
 === fastchess --version ===
-fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI) 
+fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)
 === fastchess SHA256 (pinned in hashes.lock.json) ===
-091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f  tools/bench-bin/fastchess
+091bf93dcf08e15d14b77bc2374d0a423982b32200e8add69f17bace3a34b31f
 
-=== setoption Param_* lines (both engines; first occurrences) ===
-320:[Engine] [04:31:14.777020] <     139992448678704>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-327:[Engine] [04:31:14.777125] <     139992448822064>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-1886:[Engine] [04:31:14.887041] <     139992448822064>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-1917:[Engine] [04:31:14.888032] <     139992448678704>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-2466:[Engine] [04:31:14.983332] <     139992448822064>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-2497:[Engine] [04:31:14.984283] <     139992448678704>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-4866:[Engine] [04:31:15.065846] <     139992448822064>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-5046:[Engine] [04:31:15.071522] <     139992448678704>  Nabla-L1-tuned <--- setoption name Param_chi value 351
-
-=== telemetry param_hash samples (baseline vs tuned) ===
-355:[Engine] [04:31:14.778133] <     139992448822064>  Nabla-L1-tuned ---> info string nabla_telemetry level=1 param_hash=74cf9f17e8a99489 evaluations=46 nodes=46 seldepth=3 budget_exhausted=0
-364:[Engine] [04:31:14.778308] <     139992448678704>  Nabla-L1-baseline ---> info string nabla_telemetry level=1 param_hash=c3deee9880eb64dc evaluations=46 nodes=46 seldepth=3 budget_exhausted=0
-377:[Engine] [04:31:14.778732] <     139992448822064>  Nabla-L1-baseline ---> info string nabla_telemetry level=1 param_hash=c3deee9880eb64dc evaluations=65 nodes=65 seldepth=3 budget_exhausted=0
-388:[Engine] [04:31:14.778872] <     139992448678704>  Nabla-L1-tuned ---> info string nabla_telemetry level=1 param_hash=74cf9f17e8a99489 evaluations=65 nodes=65 seldepth=3 budget_exhausted=0
-399:[Engine] [04:31:14.779280] <     139992448822064>  Nabla-L1-tuned ---> info string nabla_telemetry level=1 param_hash=74cf9f17e8a99489 evaluations=90 nodes=93 seldepth=4 budget_exhausted=0
-410:[Engine] [04:31:14.779437] <     139992448678704>  Nabla-L1-baseline ---> info string nabla_telemetry level=1 param_hash=c3deee9880eb64dc evaluations=90 nodes=93 seldepth=4 budget_exhausted=0
-421:[Engine] [04:31:14.780360] <     139992448822064>  Nabla-L1-baseline ---> info string nabla_telemetry level=1 param_hash=c3deee9880eb64dc evaluations=167 nodes=171 seldepth=5 budget_exhausted=0
-426:[Engine] [04:31:14.780467] <     139992448678704>  Nabla-L1-tuned ---> info string nabla_telemetry level=1 param_hash=74cf9f17e8a99489 evaluations=167 nodes=171 seldepth=5 budget_exhausted=0
+=== how to verify Param_* reached the engine ===
+In smoke_param_plumbing.log (run stamped 04:59:13), search for:
+  setoption name Param_chi value 351
+  nabla_telemetry ... param_hash=74cf9f17e8a99489   (tuned)
+  nabla_telemetry ... param_hash=c3deee9880eb64dc   (baseline)
 
 === summary from smoke_result.json ===
-{
-  "usable": true,
-  "fastchess_version": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)",
-  "param_hash_by_engine": {
-    "Nabla-L1-tuned": [
-      "74cf9f17e8a99489"
-    ],
-    "Nabla-L1-baseline": [
-      "c3deee9880eb64dc"
-    ]
-  },
-  "expected_hashes_by_engine": {
-    "Nabla-L1-baseline": "c3deee9880eb64dc",
-    "Nabla-L1-tuned": "74cf9f17e8a99489"
-  },
-  "structural_passed": true,
-  "note": "plumbing only; outside audit slices; not a measurement"
-}
+usable=true; structural_passed=true;
+param_hash_by_engine: Nabla-L1-tuned=[74cf9f17e8a99489], Nabla-L1-baseline=[c3deee9880eb64dc]
+note: plumbing only; outside audit slices; not a measurement

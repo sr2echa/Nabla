@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools" / "benchmark"))
 
 from harness.book import generate_locked_shuffles, load_shuffle_lock  # noqa: E402
 from harness.config import (  # noqa: E402
+    ART_DIR,
     BASE_SEED,
     BIN_DIR,
     BOOK_8MOVES_SHUF,
@@ -29,7 +30,7 @@ from harness.config import (  # noqa: E402
     nabla_engine,
     require_fastchess_183,
 )
-from harness.match import run_match  # noqa: E402
+from harness.match import run_match, supersede_existing_usable  # noqa: E402
 from harness.registration import (  # noqa: E402
     AVA_PRIME_DIAGNOSTIC,
     AVA_PRIME_MAX_ROUNDS,
@@ -46,10 +47,13 @@ from harness.registration import (  # noqa: E402
     registration_manifest,
     require_h5_ready,
 )
-from harness.a2_allowlist import require_a2_allowlisted_perturbation  # noqa: E402
+from harness.a2_allowlist import (  # noqa: E402
+    ensure_no_stale_success_beside_invalid,
+    require_a2_allowlisted_perturbation,
+)
 from harness.move_diff import measure_move_diff_frac  # noqa: E402
 from harness.recompute_h5_p90 import recommend_rounds  # noqa: E402
-from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml  # noqa: E402
+from harness.sigma_pg import require_min_pairs, sigma_pg_from_ptnml, sigma_spread_ok  # noqa: E402
 from harness.tuned import (  # noqa: E402
     discover_param_catalog,
     load_tuned_param_options,
@@ -130,15 +134,15 @@ def _harness_git_identity(*, expected_sha: str | None = None) -> dict:
 
 
 def _require_clean_pinned_tree(expected_sha: str | None) -> dict:
-    """σ/H5 gate: require --expected-harness-sha == HEAD and a clean tree."""
+    """σ/H5/A′ gate: require --expected-harness-sha == HEAD and a clean tree."""
     if not expected_sha:
         raise SystemExit(
-            "σ/H5 require --expected-harness-sha <git SHA> matching git rev-parse HEAD"
+            "σ/H5/A′ require --expected-harness-sha <git SHA> matching git rev-parse HEAD"
         )
     ident = _harness_git_identity(expected_sha=expected_sha)
     if ident["harness_tree_dirty"]:
         raise SystemExit(
-            "σ/H5 refuse dirty worktree "
+            "σ/H5/A′ refuse dirty worktree "
             f"(sample={ident['harness_dirty_paths_sample']})"
         )
     if ident["harness_commit_sha"] != expected_sha:
@@ -293,54 +297,78 @@ def cmd_validate_determinism(args: argparse.Namespace) -> None:
     print(f"wrote {out}")
 
 
-def _forbid_sha_mismatch_for_sigma_h5(args: argparse.Namespace) -> None:
-    """σ/H5 must never accept --allow-fastchess-sha-mismatch (exit 2)."""
-    if bool(getattr(args, "allow_fastchess_sha_mismatch", False)):
-        raise SystemExit(
-            "σ/H5 refuse --allow-fastchess-sha-mismatch (exit 2); "
-            "override is only for exploratory / A′ / smoke"
-        )
-
-
 def _write_sigma_invalid(reason: str, *, extra: dict | None = None) -> None:
+    """Write INVALID σ and supersede every usable path for the sigma_pg_L1 tag."""
+    # Removed _forbid_sha_mismatch_for_judging: after dropping
+    # --allow-fastchess-sha-mismatch from σ/H5/A′ argparse, that helper was
+    # unreachable (getattr always False). Exploratory still has the flag and
+    # does not use a forbid helper.
+    superseded = supersede_existing_usable(
+        "sigma_pg_L1", RES_DIR, ART_DIR / "sigma_pg_L1"
+    )
     payload = {
         "usable": False,
         "stand_in": False,
         "not_for_N": True,
         "invalid": True,
         "invalid_reason": reason,
+        "superseded_usable_outputs": superseded,
         **(extra or {}),
     }
+    body = json.dumps(payload, indent=2) + "\n"
     RES_DIR.mkdir(parents=True, exist_ok=True)
-    (RES_DIR / "sigma_pg_L1.INVALID.json").write_text(
-        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    (ART_DIR / "sigma_pg_L1").mkdir(parents=True, exist_ok=True)
+    (RES_DIR / "sigma_pg_L1.INVALID.json").write_text(body, encoding="utf-8")
+    (ART_DIR / "sigma_pg_L1" / "sigma_pg_L1.INVALID.json").write_text(
+        body, encoding="utf-8"
     )
+    # Prefer INVALID: never leave a usable sibling beside it.
+    ensure_no_stale_success_beside_invalid(RES_DIR, "sigma_pg_L1")
+    ensure_no_stale_success_beside_invalid(ART_DIR / "sigma_pg_L1", "sigma_pg_L1")
     print(json.dumps(payload, indent=2))
 
 
-def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
-    """A-vs-A′ (Amendment A2): --param/--perturb-milli must match a2_result.json.
+def _write_sigma_usable(stats: dict) -> None:
+    body = json.dumps(stats, indent=2) + "\n"
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    (ART_DIR / "sigma_pg_L1").mkdir(parents=True, exist_ok=True)
+    (RES_DIR / "sigma_pg_L1.json").write_text(body, encoding="utf-8")
+    (ART_DIR / "sigma_pg_L1" / "sigma_pg_L1.json").write_text(body, encoding="utf-8")
 
-    Only the committed A2 selection (knob, delta_milli, sign) is accepted — not
-    arbitrary Δ. Requires --min-move-diff-frac (no default). The move-diff gate
-    runs on the same 1,500 A2 pre-check positions (rev1 M1).
+
+def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
+    """A-vs-A′ (Amendment A2): --param/--perturb-milli must match pinned a2_result.json.
+
+    Only the committed A2 selection (knob, delta_milli, sign, candidate_milli) is
+    accepted — not arbitrary Δ. Requires --expected-harness-sha, a clean tree,
+    and --min-move-diff-frac (no default). The move-diff gate is an
+    active-perturbation check on the same 1,500 A2 pre-check positions.
+    SHA-mismatch override is forbidden (no CLI flag).
     """
     _ensure_nabla()
     if getattr(args, "min_move_diff_frac", None) is None:
         raise SystemExit(
             "validate-ava-prime requires --min-move-diff-frac FLOAT (no default; PL sets threshold)"
         )
+    ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     catalog = discover_param_catalog(nabla_bin=NABLA, require_live_uci=True)
+    # Resolve knob name for catalog default before allowlist (pin + match + milli).
+    sym_probe = (
+        str(args.param)
+        if str(args.param).startswith("Param_")
+        else f"Param_{args.param}"
+    )
+    if sym_probe not in catalog:
+        raise SystemExit(f"unknown --param {args.param!r}; must be a Nabla Param_* name")
     try:
         a2_sel = require_a2_allowlisted_perturbation(
             param=str(args.param),
             perturb_milli=int(args.perturb_milli),
+            catalog_default_milli=int(catalog[sym_probe]["default"]),
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
     key = a2_sel["knob"]
-    if key not in catalog:
-        raise SystemExit(f"unknown --param {key!r}; must be a Nabla Param_* name")
     base_milli = catalog[key]["default"]
     prime_milli = base_milli + int(args.perturb_milli)
     validate_param_milli(key, prime_milli, catalog)
@@ -348,11 +376,11 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
     subprocess.check_call(
         [sys.executable, str(ROOT / "tools" / "benchmark" / "harness" / "check_book_disjoint.py")]
     )
-    allow_sha = bool(getattr(args, "allow_fastchess_sha_mismatch", False))
     try:
-        fc_meta = require_fastchess_183(allow_sha_mismatch=allow_sha)
+        fc_meta = require_fastchess_183(allow_sha_mismatch=False)
     except RuntimeError as exc:
-        raise SystemExit(2) from exc
+        print(f"A′ refuse fastchess 1.8.3 SHA/version gate: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     ph_base = _param_hash()
     ph_prime = param_hash_for_options({key: prime_milli}, nabla_bin=NABLA)
     lvl = args.level
@@ -374,32 +402,39 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         lvl,
         extra_options={key: prime_milli},
     )
-    r = run_match(
-        tag=f"ava_prime_L{lvl}",
-        eng_a=a,
-        eng_b=b,
-        level=lvl,
-        book=SECOND_BOOK,
-        seed=BASE_SEED + 100 + lvl,
-        rounds=rounds,
-        elo0=0.0,
-        elo1=5.0,
-        alpha=0.05,
-        beta=0.05,
-        elo_model="normalized",
-        label="diagnostic_ava_prime",
-        opening_order="sequential",
-        opening_start_1based=AVA_PRIME_START,
-        slice_end=AVA_PRIME_MAX_ROUNDS,
-        confirmatory=False,
-        expected_param_hash=ph_base,
-        expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
-        do_replay=True,
-        nodes_only=True,
-        require_param_hash_divergence=True,
-        require_fastchess_183_gate=True,
-        allow_fastchess_sha_mismatch=allow_sha,
-    )
+    tag = f"ava_prime_L{lvl}"
+    try:
+        r = run_match(
+            tag=tag,
+            eng_a=a,
+            eng_b=b,
+            level=lvl,
+            book=SECOND_BOOK,
+            seed=BASE_SEED + 100 + lvl,
+            rounds=rounds,
+            elo0=0.0,
+            elo1=5.0,
+            alpha=0.05,
+            beta=0.05,
+            elo_model="normalized",
+            label="diagnostic_ava_prime",
+            opening_order="sequential",
+            opening_start_1based=AVA_PRIME_START,
+            slice_end=AVA_PRIME_MAX_ROUNDS,
+            confirmatory=False,
+            expected_param_hash=ph_base,
+            expected_hashes_by_engine={a.name: ph_base, b.name: ph_prime},
+            do_replay=True,
+            replay_min_positions=1000,
+            nodes_only=True,
+            require_param_hash_divergence=True,
+            require_fastchess_183_gate=True,
+            allow_fastchess_sha_mismatch=False,
+        )
+    finally:
+        # Never leave a stale success JSON beside INVALID (short/failed A′).
+        ensure_no_stale_success_beside_invalid(RES_DIR, tag)
+        ensure_no_stale_success_beside_invalid(ART_DIR / tag, tag)
     sigma = sigma_pg_from_ptnml(r["gsprt"]["ptnml"])["sigma_pg"]
     occupied = sum(1 for c in r["gsprt"]["ptnml"] if c > 0)
     llr = r["gsprt"].get("llr")
@@ -411,6 +446,8 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         fails.append(f"sigma_pg={sigma}")
     if llr is None or not math.isfinite(llr):
         fails.append(f"llr={llr}")
+    if not r.get("usable", True) or not r["structural"]["passed"]:
+        fails.append("match_unusable_or_structural_fail")
     report = {
         "family": "outside_confirmatory",
         "pass": not fails,
@@ -425,6 +462,7 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
                 "knob": a2_sel["knob"],
                 "delta_milli": a2_sel["delta_milli"],
                 "sign": a2_sel["sign"],
+                "candidate_milli": a2_sel["candidate_milli"],
                 "source": a2_sel["source"],
             },
         },
@@ -435,24 +473,32 @@ def cmd_validate_ava_prime(args: argparse.Namespace) -> None:
         "post_run_validator": r["post_run_validator"],
         **move_diff,
         **fc_meta,
-        **_harness_git_identity(),
+        **ident,
     }
     print(json.dumps(report, indent=2))
-    (RES_DIR / f"validate_ava_prime_L{lvl}.json").write_text(
-        json.dumps(report, indent=2), encoding="utf-8"
-    )
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    stem = f"validate_ava_prime_L{lvl}"
     if fails:
+        (RES_DIR / f"{stem}.INVALID.json").write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
+        )
+        ensure_no_stale_success_beside_invalid(RES_DIR, stem)
+        ensure_no_stale_success_beside_invalid(RES_DIR, tag)
+        ensure_no_stale_success_beside_invalid(ART_DIR / tag, tag)
         raise SystemExit("A-vs-A′ diagnostic failed pass criteria")
+    (RES_DIR / f"{stem}.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     """σ_pg@T=0 L1: baseline vs REQUIRED tuned build; openings 34201–34700.
 
     PL triggers after Evaluator sign-off. No --perturb-milli stand-in.
+    Spread checks run before any usable JSON is written.
     """
     if getattr(args, "tuned", None) is None:
         raise SystemExit("measure-sigma-pg requires --tuned PATH (no default)")
-    _forbid_sha_mismatch_for_sigma_h5(args)
     lvl = int(args.level)
     if lvl != 1:
         raise SystemExit(2)  # A1.3: Level 1 only — refuse, do not warn
@@ -460,7 +506,8 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
     except RuntimeError as exc:
-        raise SystemExit(2) from exc
+        print(f"σ refuse fastchess 1.8.3 SHA/version gate: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     tuned_opts = _load_tuned_validated(args.tuned)
     _ensure_shuffles()
     subprocess.check_call(
@@ -490,6 +537,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         )
     a = nabla_engine("Nabla-L1-baseline", 1)
     b = nabla_engine("Nabla-L1-tuned", 1, extra_options=tuned_opts)
+    # Do not write summary JSON inside run_match: spread must run first.
     r = run_match(
         tag="sigma_pg_L1",
         eng_a=a,
@@ -517,6 +565,7 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         require_param_hash_divergence=True,
         require_fastchess_183_gate=True,
         allow_fastchess_sha_mismatch=False,
+        write_summary_json=False,
     )
     if not r.get("usable", True):
         _write_sigma_invalid(
@@ -528,10 +577,10 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
     require_min_pairs(ptnml, int(SIGMA_PG["min_pairs"]))
     stats = sigma_pg_from_ptnml(ptnml)
     occupied = sum(1 for c in ptnml if c > 0)
-    if stats["sigma_pg"] <= 0 or occupied < 2:
+    ok_spread, spread_reason = sigma_spread_ok(ptnml, sigma_pg=stats["sigma_pg"])
+    if not ok_spread:
         _write_sigma_invalid(
-            f"sigma_pg spread insufficient: sigma_pg={stats['sigma_pg']}, "
-            f"occupied_ptnml_bins={occupied} (need sigma_pg>0 and ≥2 occupied bins)",
+            spread_reason,
             extra={
                 **ident,
                 **fc_meta,
@@ -579,17 +628,24 @@ def cmd_measure_sigma_pg(args: argparse.Namespace) -> None:
         }
     )
     print(json.dumps(stats, indent=2))
-    RES_DIR.mkdir(parents=True, exist_ok=True)
-    (RES_DIR / "sigma_pg_L1.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    _write_sigma_usable(stats)
 
 
 def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
     sigma = args.sigma_pg
     if args.from_json:
         data = json.loads(args.from_json.read_text(encoding="utf-8"))
+        if "sigma_pg" not in data:
+            raise SystemExit(
+                "refusing --from-json: missing sigma_pg field (exit 1)"
+            )
+        if data.get("usable") is not True:
+            raise SystemExit(
+                "refusing --from-json: usable!=true (exit 1)"
+            )
         if data.get("stand_in") or data.get("not_for_N"):
             raise SystemExit("refusing stand-in / not_for_N sigma JSON for N planning")
-        if data.get("invalid") or data.get("usable") is False:
+        if data.get("invalid"):
             raise SystemExit("refusing invalid / unusable sigma JSON for N planning")
         sigma = float(data["sigma_pg"])
         if sigma <= 0:
@@ -609,12 +665,12 @@ def cmd_recompute_h5_p90(args: argparse.Namespace) -> None:
 def cmd_run_h5(args: argparse.Namespace) -> None:
     if getattr(args, "tuned", None) is None:
         raise SystemExit("run-h5 requires --tuned PATH (no default)")
-    _forbid_sha_mismatch_for_sigma_h5(args)
     ident = _require_clean_pinned_tree(getattr(args, "expected_harness_sha", None))
     try:
         fc_meta = require_fastchess_183(allow_sha_mismatch=False)
     except RuntimeError as exc:
-        raise SystemExit(2) from exc
+        print(f"H5 refuse fastchess 1.8.3 SHA/version gate: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     tuned_opts = _load_tuned_validated(args.tuned)
     build = require_h5_ready()
     _ensure_shuffles()
@@ -784,18 +840,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         required=True,
         help=(
-            "required A′ gate on the A2 1,500-position pre-check set "
+            "active-perturbation check on the A2 1,500-position pre-check set "
             "(48,001–49,500); refuse if bestmove-diff fraction is below this "
-            "(no default; A2 registers 0.02)"
+            "(no default; A2 registers 0.02). NOT sensitivity evidence."
         ),
     )
     sp.add_argument(
-        "--allow-fastchess-sha-mismatch",
-        action="store_true",
-        help=(
-            "documented override for a different-platform fastchess 1.8.3 build "
-            "(A′/exploratory/smoke only); recorded in the result"
-        ),
+        "--expected-harness-sha",
+        type=str,
+        required=True,
+        help="must equal git rev-parse HEAD; refuse dirty tree (same as σ/H5)",
     )
     sp.set_defaults(func=cmd_validate_ava_prime)
 
@@ -857,7 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "documented override for a different-platform fastchess 1.8.3 build "
-            "(A′/exploratory/smoke only); recorded in the result"
+            "(exploratory / smoke only); recorded in the result"
         ),
     )
     sp.set_defaults(func=cmd_run_exploratory_nelo)

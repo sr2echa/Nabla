@@ -85,6 +85,11 @@ def compress_cull(path: pathlib.Path, kind: str) -> dict[str, Any]:
     return meta
 
 
+# Evaluator S1 / ADDITION 14: fastchess ITP LLR can overshoot the exact LLR by
+# ~6e-4; trust fastchess H0/H1 stop, keep harness LLR beside it, flag >1e-3 drift.
+SPRT_LLR_DISAGREE_TOL = 1e-3
+
+
 def parse_fastchess_summary(stdout: str) -> dict[str, Any]:
     g_m = re.findall(
         r"Games:\s*(\d+),\s*Wins:\s*(\d+),\s*Losses:\s*(\d+),\s*Draws:\s*(\d+)",
@@ -104,6 +109,101 @@ def parse_fastchess_summary(stdout: str) -> dict[str, Any]:
         "draws": draws,
         "ptnml": [int(x) for x in p_m[-1]],
     }
+
+
+def parse_fastchess_sprt(stdout: str) -> dict[str, Any]:
+    """Extract fastchess SPRT stop (H0/H1) and its last reported LLR."""
+    fc_llr: float | None = None
+    verdict: str | None = None
+    for line in stdout.splitlines():
+        if "LLR:" in line or line.lstrip().startswith("LLR") or "SPRT:" in line or "SPRT " in line:
+            m = re.search(
+                r"(?:LLR|llr)\s*[:=]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+|nan|inf))",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if m:
+                token = m.group(1).lower()
+                try:
+                    fc_llr = float(token)
+                except ValueError:
+                    fc_llr = float("nan")
+        if re.search(r"\bH1\s+was\s+accepted\b", line, flags=re.IGNORECASE):
+            verdict = "accept_h1"
+        elif re.search(r"\bH0\s+was\s+accepted\b", line, flags=re.IGNORECASE):
+            verdict = "accept_h0"
+        elif re.search(
+            r"SPRT\s*\([^)]*\)\s*completed\s*-\s*H1\b", line, flags=re.IGNORECASE
+        ):
+            verdict = "accept_h1"
+        elif re.search(
+            r"SPRT\s*\([^)]*\)\s*completed\s*-\s*H0\b", line, flags=re.IGNORECASE
+        ):
+            verdict = "accept_h0"
+    return {
+        "fastchess_llr": fc_llr,
+        "fastchess_verdict": verdict,
+        "fastchess_sprt_stopped": verdict is not None,
+    }
+
+
+def resolve_sprt_verdict(
+    *,
+    fastchess_verdict: str | None,
+    fastchess_llr: float | None,
+    harness_llr: float,
+    games: int,
+    max_games: int,
+    confirmatory: bool = False,
+) -> dict[str, Any]:
+    """Map fastchess stop + harness LLR to a match verdict (ADDITION 14 / S1).
+
+    - If fastchess accepted H0/H1, that is the verdict (ITP may overshoot exact LLR).
+    - Record harness LLR beside it; flag |ΔLLR| > ``SPRT_LLR_DISAGREE_TOL``.
+    - ``continue`` before the round cap → explicit ERROR/INVALID (never silent).
+    - At the cap with no stop → inconclusive (A1-rev1).
+    """
+    at_cap = int(games) >= int(max_games) - 1
+    disagree = None
+    flag = False
+    if (
+        fastchess_llr is not None
+        and fastchess_llr == fastchess_llr
+        and harness_llr == harness_llr
+    ):
+        disagree = abs(float(fastchess_llr) - float(harness_llr))
+        flag = disagree > SPRT_LLR_DISAGREE_TOL
+
+    out: dict[str, Any] = {
+        "harness_llr": None if harness_llr != harness_llr else float(harness_llr),
+        "fastchess_llr": fastchess_llr,
+        "fastchess_verdict": fastchess_verdict,
+        "llr_disagreement": disagree,
+        "llr_disagreement_flag": flag,
+        "sprt_at_cap": at_cap,
+        "force_invalid": False,
+    }
+
+    if fastchess_verdict in ("accept_h0", "accept_h1"):
+        out["decision"] = fastchess_verdict
+        out["stopped_reason"] = f"fastchess_sprt_{fastchess_verdict}"
+        return out
+
+    if at_cap:
+        out["decision"] = "inconclusive"
+        out["stopped_reason"] = "truncate_inconclusive"
+        out["confirmatory_cap"] = bool(confirmatory)
+        return out
+
+    # Silent sprt_continue before the cap is forbidden.
+    out["decision"] = "invalid_run"
+    out["stopped_reason"] = "sprt_continue_before_cap_error"
+    out["force_invalid"] = True
+    out["invalid_reason"] = (
+        "SPRT still in continue before the round cap with no fastchess H0/H1 stop; "
+        "recorded as ERROR/INVALID (never a silent verdict)"
+    )
+    return out
 
 
 def build_per_move_log(engine_log: str, out_jsonl: pathlib.Path) -> list[dict[str, Any]]:
@@ -428,6 +528,7 @@ def run_match(
     expected_hashes_by_engine: dict[str, str] | None = None,
     require_fastchess_183_gate: bool = True,
     allow_fastchess_sha_mismatch: bool = False,
+    write_summary_json: bool = True,
     inject: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run a primary-track match.
@@ -436,6 +537,9 @@ def run_match(
     structural FAIL (budget_exhausted, seldepth breach, missing telemetry,
     ``info string error``, tuned==baseline hash, expected-hash mismatch) or
     post-run FAIL (time forfeit, L2→L1 demotion) aborts with non-zero via raise.
+
+    ``write_summary_json=False`` skips writing ``<tag>.json`` / ``.INVALID.json``
+    (σ uses this so the spread check can run before any usable JSON is written).
 
     ``inject`` is test-only and requires ``NABLA_HARNESS_TEST_INJECT=1``.
     ``require_param_hash_divergence`` defaults True; determinism must pass False.
@@ -574,6 +678,7 @@ def run_match(
     (out_dir / f"{tag}.stdout.txt").write_text(stdout, encoding="utf-8")
 
     summary = parse_fastchess_summary(stdout)
+    fc_sprt = parse_fastchess_sprt(stdout)
     gsprt = GSPRT(config=cfg)
     gsprt.ptnml = list(summary["ptnml"])
     gsprt.wins, gsprt.losses, gsprt.draws = summary["wins"], summary["losses"], summary["draws"]
@@ -585,15 +690,29 @@ def run_match(
     gsprt_sum["alpha_nominal"] = alpha
     gsprt_sum["alpha_effective"] = alpha_eff
     gsprt_sum["game_screened_builds_k"] = game_screened_builds_k
+    # Keep the exact harness LLR; verdict authority is fastchess when it stopped.
+    gsprt_sum["harness_decision"] = gsprt.decision.value
+    verdict = resolve_sprt_verdict(
+        fastchess_verdict=fc_sprt["fastchess_verdict"],
+        fastchess_llr=fc_sprt["fastchess_llr"],
+        harness_llr=float(gsprt.llr),
+        games=int(summary["games"]),
+        max_games=int(rounds) * 2,
+        confirmatory=confirmatory,
+    )
+    gsprt_sum["decision"] = verdict["decision"]
+    gsprt_sum["stopped_reason"] = verdict["stopped_reason"]
+    gsprt_sum["harness_llr"] = verdict["harness_llr"]
+    gsprt_sum["fastchess_llr"] = verdict["fastchess_llr"]
+    gsprt_sum["fastchess_verdict"] = verdict["fastchess_verdict"]
+    gsprt_sum["llr_disagreement"] = verdict["llr_disagreement"]
+    gsprt_sum["llr_disagreement_flag"] = verdict["llr_disagreement_flag"]
+    gsprt_sum["sprt_at_cap"] = verdict["sprt_at_cap"]
+    if verdict.get("invalid_reason"):
+        gsprt_sum["sprt_invalid_reason"] = verdict["invalid_reason"]
 
-    if (
-        confirmatory
-        and gsprt.decision.value == "continue"
-        and summary["games"] >= rounds * 2 - 1
-    ):
+    if verdict["decision"] == "inconclusive" and confirmatory:
         elo, lo, hi = pentanomial_elo_ci(gsprt.ptnml, confidence=0.9875)
-        gsprt_sum["decision"] = "inconclusive"
-        gsprt_sum["stopped_reason"] = "truncate_inconclusive"
         gsprt_sum["ci_98_75_information_only"] = {
             "elo": None if elo is None else round(elo, 2),
             "ci": None if lo is None else [round(lo, 2), round(hi, 2)],
@@ -601,8 +720,8 @@ def run_match(
             "pass_rule": False,
             "note": H5_SPRT["truncation"]["fallback_detail"],
         }
-    else:
-        gsprt_sum["stopped_reason"] = "sprt_" + gsprt.decision.value
+
+    sprt_force_invalid = bool(verdict.get("force_invalid"))
 
     llr_path.write_text(
         "\n".join(
@@ -763,10 +882,19 @@ def run_match(
         gsprt_sum["stopped_reason"] = "post_run_validator_" + str(post["invalid_reason"])
         gsprt_sum["post_run_validator"] = post
 
+    if sprt_force_invalid:
+        structural.failures.append(
+            gsprt_sum.get("sprt_invalid_reason")
+            or "SPRT continue before round cap (ERROR/INVALID)"
+        )
+        structural.passed = False
+
     usable = bool(structural.passed) and bool(post["ok"])
     if not usable:
         gsprt_sum["decision"] = "invalid_run"
-        if not structural.passed and post["ok"]:
+        if sprt_force_invalid and post["ok"]:
+            gsprt_sum["stopped_reason"] = "sprt_continue_before_cap_error"
+        elif not structural.passed and post["ok"]:
             gsprt_sum["stopped_reason"] = "structural_fail"
 
     result = {
@@ -823,11 +951,12 @@ def run_match(
         superseded = supersede_existing_usable(tag, out_dir, res_dir)
     result["superseded_usable_outputs"] = superseded
 
-    out_name = f"{tag}.json" if usable else f"{tag}.INVALID.json"
-    (out_dir / out_name).write_text(json.dumps(result, indent=2), encoding="utf-8")
-    res_mirror = res_dir / out_name
-    res_dir.mkdir(parents=True, exist_ok=True)
-    res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if write_summary_json:
+        out_name = f"{tag}.json" if usable else f"{tag}.INVALID.json"
+        (out_dir / out_name).write_text(json.dumps(result, indent=2), encoding="utf-8")
+        res_mirror = res_dir / out_name
+        res_dir.mkdir(parents=True, exist_ok=True)
+        res_mirror.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(
         f"  -> games={gsprt_sum['games']} W/L/D={gsprt_sum['wins']}/{gsprt_sum['losses']}/{gsprt_sum['draws']} "
         f"ptnml={gsprt_sum['ptnml']} elo={gsprt_sum['elo']} ci={gsprt_sum['elo_ci95']} "

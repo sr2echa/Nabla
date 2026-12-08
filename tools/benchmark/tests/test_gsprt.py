@@ -911,11 +911,12 @@ def test_sigma_forbids_allow_fastchess_sha_mismatch_flag() -> None:
     exp_opts = [o for a in exp._actions for o in a.option_strings]
     assert "--allow-fastchess-sha-mismatch" not in sigma_opts
     assert "--allow-fastchess-sha-mismatch" not in h5_opts
-    assert "--allow-fastchess-sha-mismatch" in ava_opts
+    assert "--allow-fastchess-sha-mismatch" not in ava_opts
     assert "--allow-fastchess-sha-mismatch" in exp_opts
     assert "--min-move-diff-frac" in ava_opts
+    assert "--expected-harness-sha" in ava_opts
     assert "--min-move-diff-frac" not in sigma_opts
-    # A′ requires the frac; σ does not.
+    # A′ requires the frac + expected-harness-sha; σ does not require frac.
     try:
         p.parse_args(["validate-ava-prime", "--param", "Param_chi", "--perturb-milli", "1"])
         raise AssertionError("expected refuse without --min-move-diff-frac")
@@ -927,10 +928,13 @@ def test_a2_allowlist_accepts_selected_refuses_others() -> None:
     """B1: only a2_result.json selected (Param_mu_n, Δ=3, +) is accepted."""
     from harness.a2_allowlist import require_a2_allowlisted_perturbation
 
-    ok = require_a2_allowlisted_perturbation(param="Param_mu_n", perturb_milli=3)
+    ok = require_a2_allowlisted_perturbation(
+        param="Param_mu_n", perturb_milli=3, catalog_default_milli=40
+    )
     assert ok["knob"] == "Param_mu_n"
     assert ok["delta_milli"] == 3
     assert ok["sign"] == 1
+    assert ok["candidate_milli"] == 43
 
     for param, milli in (
         ("Param_mu_n", 1),
@@ -942,21 +946,26 @@ def test_a2_allowlist_accepts_selected_refuses_others() -> None:
         ("Param_mu_b", 3),
     ):
         try:
-            require_a2_allowlisted_perturbation(param=param, perturb_milli=milli)
+            require_a2_allowlisted_perturbation(
+                param=param, perturb_milli=milli, catalog_default_milli=40
+            )
             raise AssertionError(f"expected refuse for {param} {milli}")
         except RuntimeError as exc:
             assert "allowlist" in str(exc).lower() or "refuse" in str(exc).lower()
 
 
 def test_a2_precheck_set_sha_and_gate_role() -> None:
-    """M1: A′ gate positions are the same 1,500 A2 pre-check FENs."""
+    """M1/ADDITION 13: A′ gate is an active-perturbation check on the 1,500 set."""
     from harness.a2_allowlist import A2_GATE_ROLE, A2_POS_LIST_SHA256, A2_POS_N
     from harness.move_diff import load_a2_precheck_fens
 
     fens, digest = load_a2_precheck_fens()
     assert len(fens) == A2_POS_N == 1500
     assert digest == A2_POS_LIST_SHA256
-    assert "not an independent replication" in A2_GATE_ROLE
+    assert "active-perturbation check" in A2_GATE_ROLE
+    assert "Param_mu_n +3" in A2_GATE_ROLE
+    assert "NOT evidence of sensitivity" in A2_GATE_ROLE
+    assert "§9.5" in A2_GATE_ROLE
 
 
 def test_a2_precheck_script_refuses_overwrite() -> None:
@@ -1098,6 +1107,313 @@ def test_sigma_pg_formula() -> None:
     # Uniform over five bins
     s2 = sigma_pg_from_ptnml([20, 20, 20, 20, 20])
     assert s2["sigma_pg"] > 0.4
+
+
+def test_a2_pin_and_tamper_refusals() -> None:
+    """B1 tests (a)–(d): pin, allowlist, and candidate_milli cross-check."""
+    import copy
+    import tempfile
+
+    from harness.a2_allowlist import (
+        A2_RESULT_PATH,
+        A2_RESULT_SHA256,
+        assert_a2_result_pin,
+        cross_check_candidate_milli,
+        load_a2_selected,
+        require_a2_allowlisted_perturbation,
+        sha256_bytes,
+    )
+
+    raw = assert_a2_result_pin()
+    assert sha256_bytes(raw) == A2_RESULT_SHA256
+    assert A2_RESULT_SHA256.startswith("c3fab4aa")
+    assert A2_RESULT_SHA256.endswith("7023")
+    data = json.loads(raw.decode("utf-8"))
+
+    # (a) selected.delta_milli=2 with matching --perturb-milli 2 → pin refuse.
+    tampered_a = copy.deepcopy(data)
+    tampered_a["selected"]["delta_milli"] = 2
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(tampered_a, fh)
+        path_a = pathlib.Path(fh.name)
+    try:
+        try:
+            require_a2_allowlisted_perturbation(
+                param="Param_mu_n",
+                perturb_milli=2,
+                catalog_default_milli=40,
+                path=path_a,
+            )
+            raise AssertionError("expected pin refuse for delta_milli=2 tamper")
+        except RuntimeError as exc:
+            assert "sha256" in str(exc).lower() or "pin" in str(exc).lower() or "mismatch" in str(exc).lower()
+    finally:
+        path_a.unlink(missing_ok=True)
+
+    # (b) selected.knob=Param_m_n_mg with matching CLI → pin refuse.
+    tampered_b = copy.deepcopy(data)
+    tampered_b["selected"]["knob"] = "Param_m_n_mg"
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(tampered_b, fh)
+        path_b = pathlib.Path(fh.name)
+    try:
+        try:
+            require_a2_allowlisted_perturbation(
+                param="Param_m_n_mg",
+                perturb_milli=3,
+                catalog_default_milli=40,
+                path=path_b,
+            )
+            raise AssertionError("expected pin refuse for knob tamper")
+        except RuntimeError as exc:
+            assert "sha256" in str(exc).lower() or "mismatch" in str(exc).lower()
+    finally:
+        path_b.unlink(missing_ok=True)
+
+    # (c) consistent tamper of knob+delta+candidate still refused by hash pin.
+    tampered_c = copy.deepcopy(data)
+    tampered_c["selected"]["knob"] = "Param_m_n_mg"
+    tampered_c["selected"]["delta_milli"] = 2
+    tampered_c["selected"]["candidate_milli"] = 42
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(tampered_c, fh)
+        path_c = pathlib.Path(fh.name)
+    try:
+        try:
+            require_a2_allowlisted_perturbation(
+                param="Param_m_n_mg",
+                perturb_milli=2,
+                catalog_default_milli=40,
+                path=path_c,
+            )
+            raise AssertionError("expected pin refuse for consistent tamper")
+        except RuntimeError as exc:
+            assert "sha256" in str(exc).lower() or "mismatch" in str(exc).lower()
+    finally:
+        path_c.unlink(missing_ok=True)
+
+    # (d) wrong candidate_milli with untouched pin path → cross-check refuse.
+    sel = load_a2_selected(A2_RESULT_PATH)
+    bad = dict(sel)
+    bad["candidate_milli"] = int(sel["candidate_milli"]) + 1
+    try:
+        cross_check_candidate_milli(bad, catalog_default_milli=40)
+        raise AssertionError("expected candidate_milli cross-check refuse")
+    except RuntimeError as exc:
+        assert "candidate_milli" in str(exc).lower()
+    # Sanity: correct value passes.
+    cross_check_candidate_milli(sel, catalog_default_milli=40)
+
+
+def test_ava_prime_refuses_dirty_tree_and_missing_expected_sha() -> None:
+    """B1 test (e): A′ refuses dirty tree and without --expected-harness-sha."""
+    import run_harness as rh
+
+    p = rh.build_parser()
+    try:
+        p.parse_args(
+            [
+                "validate-ava-prime",
+                "--param",
+                "Param_mu_n",
+                "--perturb-milli",
+                "3",
+                "--min-move-diff-frac",
+                "0.02",
+            ]
+        )
+        raise AssertionError("expected refuse without --expected-harness-sha")
+    except SystemExit:
+        pass
+
+    try:
+        rh._require_clean_pinned_tree(None)
+        raise AssertionError("expected refuse for missing expected sha")
+    except SystemExit as exc:
+        assert "expected-harness-sha" in str(exc)
+
+    orig = rh._harness_tree_dirty
+    rh._harness_tree_dirty = lambda: (True, [" M README.md"])
+    try:
+        try:
+            rh._require_clean_pinned_tree("deadbeef" * 5)
+            raise AssertionError("expected refuse on dirty tree")
+        except SystemExit as exc:
+            msg = str(exc).lower()
+            assert "dirty" in msg or "expected" in msg or "deadbeef" in msg
+    finally:
+        rh._harness_tree_dirty = orig
+
+
+def test_stale_success_beside_invalid_removed() -> None:
+    """Item 7: INVALID prefers over / removes stale success JSON."""
+    import tempfile
+
+    from harness.a2_allowlist import (
+        ensure_no_stale_success_beside_invalid,
+        prefer_result_json,
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        stem = "ava_prime_L1"
+        good = d / f"{stem}.json"
+        bad = d / f"{stem}.INVALID.json"
+        good.write_text('{"usable": true}\n', encoding="utf-8")
+        bad.write_text('{"usable": false}\n', encoding="utf-8")
+        assert prefer_result_json(d, stem) == bad
+        ensure_no_stale_success_beside_invalid(d, stem)
+        assert bad.is_file()
+        assert not good.is_file()
+
+
+def test_sigma_invalid_supersedes_usable_paths_and_recompute_refuses() -> None:
+    """Items 8–10: all-draws INVALID supersedes both usable paths; recompute refuses."""
+    import tempfile
+
+    import run_harness as rh
+    from harness.config import ART_DIR, RES_DIR
+
+    art = ART_DIR / "sigma_pg_L1"
+    res_good = RES_DIR / "sigma_pg_L1.json"
+    art_good = art / "sigma_pg_L1.json"
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    art.mkdir(parents=True, exist_ok=True)
+
+    good_payload = {
+        "usable": True,
+        "stand_in": False,
+        "not_for_N": False,
+        "sigma_pg": 0.12,
+        "ptnml": [10, 0, 480, 0, 10],
+        "occupied_ptnml_bins": 3,
+    }
+    # Simulate a prior good σ at both paths.
+    res_good.write_text(json.dumps(good_payload), encoding="utf-8")
+    art_good.write_text(json.dumps(good_payload), encoding="utf-8")
+    assert res_good.is_file() and art_good.is_file()
+
+    # All-draws INVALID (fixture) must supersede both usable files.
+    rh._write_sigma_invalid(
+        "sigma_pg spread insufficient: sigma_pg=0.0, occupied_ptnml_bins=1 "
+        "(need sigma_pg>0 and ≥2 occupied bins)",
+        extra={"ptnml": [0, 0, 500, 0, 0], "sigma_pg": 0.0, "occupied_ptnml_bins": 1},
+    )
+    assert not res_good.is_file(), "usable RES_DIR sigma must be superseded"
+    assert not art_good.is_file(), "usable ART_DIR sigma must be superseded"
+    assert (RES_DIR / "sigma_pg_L1.INVALID.json").is_file()
+    assert (art / "sigma_pg_L1.INVALID.json").is_file()
+
+    # recompute-h5-p90 refuses missing sigma_pg / usable!=true.
+    p = rh.build_parser()
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump({"usable": True}, fh)  # missing sigma_pg
+        missing = pathlib.Path(fh.name)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump({"usable": False, "sigma_pg": 0.1}, fh)
+        unusable = pathlib.Path(fh.name)
+    try:
+        try:
+            rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(missing)]))
+            raise AssertionError("expected refuse missing sigma_pg")
+        except SystemExit as exc:
+            assert "sigma_pg" in str(exc).lower()
+        try:
+            rh.cmd_recompute_h5_p90(p.parse_args(["recompute-h5-p90", "--from-json", str(unusable)]))
+            raise AssertionError("expected refuse usable!=true")
+        except SystemExit as exc:
+            assert "usable" in str(exc).lower()
+        # INVALID file on disk also refuses.
+        try:
+            rh.cmd_recompute_h5_p90(
+                p.parse_args(
+                    [
+                        "recompute-h5-p90",
+                        "--from-json",
+                        str(RES_DIR / "sigma_pg_L1.INVALID.json"),
+                    ]
+                )
+            )
+            raise AssertionError("expected refuse INVALID sigma")
+        except SystemExit as exc:
+            assert "usable" in str(exc).lower() or "invalid" in str(exc).lower()
+    finally:
+        missing.unlink(missing_ok=True)
+        unusable.unlink(missing_ok=True)
+
+
+def test_sprt_overshoot_follows_fastchess_verdict() -> None:
+    """ADDITION 14 / S1: ITP overshoot of 5e-4 — verdict follows fastchess H1."""
+    from harness.match import SPRT_LLR_DISAGREE_TOL, resolve_sprt_verdict
+
+    upper = math.log((1.0 - 0.05) / 0.05)
+    harness_llr = upper - 5e-4  # exact LLR still below the bound
+    fc_llr = upper + 1e-4  # fastchess ITP crossed
+    out = resolve_sprt_verdict(
+        fastchess_verdict="accept_h1",
+        fastchess_llr=fc_llr,
+        harness_llr=harness_llr,
+        games=400,
+        max_games=20_000,
+        confirmatory=True,
+    )
+    assert out["decision"] == "accept_h1"
+    assert out["stopped_reason"] == "fastchess_sprt_accept_h1"
+    assert out["harness_llr"] == harness_llr
+    assert out["force_invalid"] is False
+    assert abs(out["llr_disagreement"] - abs(fc_llr - harness_llr)) < 1e-12
+    # 6e-4 disagreement is under the 1e-3 flag threshold.
+    assert abs(fc_llr - harness_llr) < SPRT_LLR_DISAGREE_TOL
+    assert out["llr_disagreement_flag"] is False
+
+    # Larger drift (>1e-3) is flagged but still follows fastchess.
+    out2 = resolve_sprt_verdict(
+        fastchess_verdict="accept_h0",
+        fastchess_llr=-3.0,
+        harness_llr=-2.0,
+        games=400,
+        max_games=20_000,
+    )
+    assert out2["decision"] == "accept_h0"
+    assert out2["llr_disagreement_flag"] is True
+
+
+def test_sprt_continue_before_cap_is_error() -> None:
+    """ADDITION 14 / S1: continue below the round cap → explicit ERROR/INVALID."""
+    from harness.match import parse_fastchess_sprt, resolve_sprt_verdict
+
+    out = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=0.1,
+        harness_llr=0.1,
+        games=100,
+        max_games=1000,
+        confirmatory=True,
+    )
+    assert out["decision"] == "invalid_run"
+    assert out["force_invalid"] is True
+    assert out["stopped_reason"] == "sprt_continue_before_cap_error"
+    assert "ERROR" in out["invalid_reason"] or "INVALID" in out["invalid_reason"]
+
+    # At the cap with no stop → inconclusive (A1-rev1), not error.
+    cap = resolve_sprt_verdict(
+        fastchess_verdict=None,
+        fastchess_llr=-0.5,
+        harness_llr=-0.5,
+        games=1000,
+        max_games=1000,
+        confirmatory=True,
+    )
+    assert cap["decision"] == "inconclusive"
+    assert cap["stopped_reason"] == "truncate_inconclusive"
+    assert cap["force_invalid"] is False
+
+    parsed = parse_fastchess_sprt(
+        "LLR: 2.95 (100.3%) (-2.94, 2.94) [0.00, 5.00] - H1 was accepted\n"
+        "SPRT test finished, stopping tournament.\n"
+    )
+    assert parsed["fastchess_verdict"] == "accept_h1"
+    assert abs(parsed["fastchess_llr"] - 2.95) < 1e-9
 
 
 def test_structural_gate() -> None:

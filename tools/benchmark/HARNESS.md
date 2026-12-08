@@ -12,7 +12,7 @@ and [`docs/research/amendment-A2.md`](../../docs/research/amendment-A2.md).
 | Shuffle books | `python3 tools/benchmark/run_harness.py shuffle-book --book all` (lock: `harness/book_shuffle.lock.json`; verifies expected SHA256; `.shuf` gitignored) |
 | FEN disjoint check | `python3 tools/benchmark/run_harness.py check-book-disjoint` |
 | Determinism | `python3 tools/benchmark/run_harness.py validate-determinism` |
-| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param Param_mu_n --perturb-milli 3 --min-move-diff-frac 0.02` (Amendment A2 allowlist only; gate on the same 1,500 pre-check positions) |
+| A-vs-A′ | `python3 tools/benchmark/run_harness.py validate-ava-prime --param Param_mu_n --perturb-milli 3 --min-move-diff-frac 0.02 --expected-harness-sha $(git rev-parse HEAD)` (Amendment A2 allowlist only; active-perturbation check on the same 1,500 pre-check positions) |
 | σ_pg (PL-triggered) | `python3 tools/benchmark/run_harness.py measure-sigma-pg --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
 | Recompute H5 p90 | `python3 tools/benchmark/run_harness.py recompute-h5-p90 --from-json benchmarks/harness/sigma_pg_L1.json` |
 | H5 | `python3 tools/benchmark/run_harness.py run-h5 --tuned PATH/to/tuned.uci --expected-harness-sha $(git rev-parse HEAD)` |
@@ -20,23 +20,33 @@ and [`docs/research/amendment-A2.md`](../../docs/research/amendment-A2.md).
 
 `--tuned` is **required** for `measure-sigma-pg`, `run-h5`, and
 `run-exploratory-nelo` (live Nabla `uci` Param_* catalog; integer milli only).
-σ/H5 also require `--expected-harness-sha` matching `HEAD` and a clean tree:
+σ/H5/A′ also require `--expected-harness-sha` matching `HEAD` and a clean tree:
 untracked files under harness output / bench-bin / target may be ignored, but
 any modified, staged, or deleted **tracked** file anywhere (including under
-`benchmarks/harness/`) is dirty and refuses σ/H5. Regenerated book-disjoint
+`benchmarks/harness/`) is dirty and refuses σ/H5/A′. Regenerated book-disjoint
 output goes to gitignored `benchmarks/harness/scratch/` (repo-relative paths).
 Matches gate on fastchess version token exactly **1.8.3** (token end-anchored)
 and the SHA256 pinned in `hashes.lock.json` (default on for exploratory and A′
 too; only `validate-determinism` / unit inject may opt out).
-`--allow-fastchess-sha-mismatch` is allowed only for exploratory / A′ / smoke
-(recorded in the result); σ and H5 refuse it (exit 2).
+`--allow-fastchess-sha-mismatch` is allowed only for exploratory / smoke
+(recorded in the result); σ, H5, and A′ refuse it (fail closed; no CLI flag).
 A-vs-A′ requires `--param` and `--perturb-milli` matching the committed
 `tools/benchmark/precheck/a2_result.json` selection exactly (not arbitrary Δ),
 and `--min-move-diff-frac` (A2: `0.02`) gated on the same 1,500 pre-check
-positions (48,001–49,500; `gate_role` labels it as a perturbation-active check,
-not an independent replication). σ records the outside-slice move-diff fraction
-but does **not** gate on it (PL 10:26); warns loudly if the fraction is 0.
-Usable σ also requires `σ_pg > 0` and ≥2 occupied pentanomial bins.
+positions (48,001–49,500). That gate is an **active-perturbation check**: it
+confirms the `Param_mu_n` +3 change is live on the pre-check positions; it is
+**NOT** evidence of sensitivity — sensitivity evidence is the A′ game result
+under §9.5. σ records the outside-slice move-diff fraction but does **not**
+gate on it (PL 10:26); warns loudly if the fraction is 0.
+Usable σ also requires `σ_pg > 0` and ≥2 occupied pentanomial bins (checked
+before any usable JSON is written; an INVALID σ supersedes both
+`benchmarks/harness/sigma_pg_L1.json` and
+`benchmarks/harness/artifacts/sigma_pg_L1/sigma_pg_L1.json`).
+
+A′ sets `replay_min_positions=1000` (per engine). Unique logged positions scale
+with rounds; Evaluator measured 240 unique at `--rounds 4` (≈60/round), so the
+minimum A′ round count for the replay budget check is **17**
+(`ceil(1000/60)`). A shorter run fails structurally by design.
 
 ## Primary (confirmatory + sigma)
 
